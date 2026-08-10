@@ -1,0 +1,7 @@
+{
+  "liveServer.settings.port": 3000,
+  "files.associations": {
+    "*.html": "html"
+  },
+  "editor.formatOnSave": false
+}

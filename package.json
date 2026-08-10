@@ -1,0 +1,10 @@
+{
+  "name": "tradingview-charts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal localhost site rendering live TradingView charts in dark theme",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  }
+}

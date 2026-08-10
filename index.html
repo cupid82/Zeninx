@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>TradingView Charts + Qwen</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main id="app">
+    <!-- Left half: live TradingView chart + watchlist -->
+    <section id="chart-pane">
+      <div id="tv_chart"></div>
+    </section>
+
+    <!-- Drag to resize the split -->
+    <div id="divider" role="separator" aria-orientation="vertical"></div>
+
+    <!-- Right half: local Qwen running on Ollama -->
+    <section id="chat-pane">
+      <header id="chat-header">
+        <span id="model-name">qwen3:4b</span>
+        <span id="quote" title="Live quote for the charted symbol"></span>
+        <span id="status" data-state="idle">local</span>
+      </header>
+
+      <div id="messages"></div>
+
+      <form id="composer" autocomplete="off">
+        <textarea id="input" rows="1" placeholder="Ask Qwen…  (Enter to send, Shift+Enter for newline)"></textarea>
+        <button id="send" type="submit">Send</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- TradingView Advanced Real-Time Chart widget loader -->
+  <script src="https://s3.tradingview.com/tv.js"></script>
+  <script src="app.js"></script>
+  <script src="chat.js"></script>
+</body>
+</html>
