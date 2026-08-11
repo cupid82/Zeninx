@@ -10,6 +10,12 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const prices = require('./prices');
+const market = require('./market');
+const memory = require('./memory');
+const session = require('./session');
+const paper = require('./paper');
+const drawings = require('./drawings');
+const knowledge = require('./knowledge');
 
 const PORT = process.env.PORT || 3000;
 const OLLAMA = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
@@ -151,6 +157,234 @@ async function handleChat(req, res) {
   res.end();
 }
 
+/**
+ * One non-streaming turn against Ollama, used by Auto mode.
+ *
+ * Auto mode wants a whole JSON object, not tokens — there is nothing to render
+ * progressively and a half-received object cannot be parsed. `format: 'json'`
+ * constrains the reply so it comes back parseable instead of wrapped in prose.
+ */
+async function ollamaChat(messages, { think = true, format, temperature, num_ctx } = {}) {
+  const res = await fetch(`${OLLAMA}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: await resolveModel(),
+      messages,
+      stream: false,
+      think,
+      ...(format ? { format } : {}),
+      options: {
+        ...(Number.isFinite(temperature) ? { temperature } : {}),
+        ...(Number.isFinite(num_ctx) ? { num_ctx } : {}),
+      },
+    }),
+  });
+
+  if (!res.ok) throw new Error(`ollama returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+
+  const body = await res.json();
+  return { content: body?.message?.content ?? '', thinking: body?.message?.thinking ?? '' };
+}
+
+/** Comma-separated query param -> trimmed array. */
+function listParam(url, name) {
+  return (url.searchParams.get(name) || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * /api/autotrade — arm, disarm, retune and poll the Autotrade session.
+ *
+ * There is deliberately no endpoint that runs the model once. Qwen is reachable
+ * only through an armed session, so "asleep unless Autotrade is on" is a
+ * property of the server, not a rule the browser is trusted to follow.
+ */
+async function handleAutotrade(req, res, url) {
+  if (req.method === 'GET') {
+    sendJson(res, 200, session.status(Number(url.searchParams.get('since')) || 0));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: `${req.method} not allowed on /api/autotrade` });
+    return;
+  }
+
+  const body = JSON.parse((await readBody(req)) || '{}');
+
+  try {
+    if (body.action === 'start') {
+      sendJson(res, 200, session.start(body));
+      return;
+    }
+    if (body.action === 'stop') {
+      sendJson(res, 200, session.stop());
+      return;
+    }
+    if (body.action === 'update') {
+      sendJson(res, 200, session.update(body));
+      return;
+    }
+    sendJson(res, 400, { error: 'action must be start, stop or update' });
+  } catch (err) {
+    sendJson(res, 409, { error: err.message });
+  }
+}
+
+/** /api/memory — the model's file, exposed for the UI to read and edit. */
+async function handleMemory(req, res, url) {
+  if (req.method === 'GET') {
+    const store = await memory.all();
+    sendJson(res, 200, {
+      file: path.basename(memory.FILE),
+      updated: store.updated,
+      created: store.created,
+      count: store.entries.length,
+      kinds: memory.KINDS,
+      entries: await memory.list({
+        symbol: url.searchParams.get('symbol') || undefined,
+        kind: url.searchParams.get('kind') || undefined,
+        limit: Number(url.searchParams.get('limit')) || 200,
+      }),
+    });
+    return;
+  }
+
+  if (req.method === 'POST') {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    const entry = await memory.add(body, {
+      symbol: body.symbol,
+      interval: body.interval,
+      price: Number(body.price),
+    });
+
+    if (!entry) {
+      sendJson(res, 400, { error: 'entry needs a text of at least 4 characters' });
+      return;
+    }
+    sendJson(res, 201, { entry });
+    return;
+  }
+
+  if (req.method === 'DELETE') {
+    const id = url.searchParams.get('id');
+
+    if (id) {
+      const removed = await memory.remove(id);
+      sendJson(res, removed ? 200 : 404, removed ? { removed } : { error: `no entry ${id}` });
+      return;
+    }
+
+    // No id — wipe everything except the standing rules.
+    sendJson(res, 200, await memory.clear({ keepRules: url.searchParams.get('rules') !== 'false' }));
+    return;
+  }
+
+  sendJson(res, 405, { error: `${req.method} not allowed on /api/memory` });
+}
+
+/**
+ * /api/paper — the paper account. Read it, retune it, close a position by hand,
+ * or archive the run and start again.
+ */
+async function handlePaper(req, res, url) {
+  if (req.method === 'GET') {
+    // Open positions need a live price each to show unrealised P&L.
+    const openSymbols = [...new Set((await paper.state()).positions.map((p) => p.symbol))];
+    const priceBySymbol = {};
+
+    if (openSymbols.length) {
+      for (const quote of await prices.getQuotes(openSymbols)) {
+        if (!quote.error) priceBySymbol[quote.symbol] = quote.price;
+      }
+    }
+
+    sendJson(res, 200, await paper.state(priceBySymbol));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: `${req.method} not allowed on /api/paper` });
+    return;
+  }
+
+  const body = JSON.parse((await readBody(req)) || '{}');
+
+  if (body.action === 'config') {
+    sendJson(res, 200, { config: await paper.configure(body) });
+    return;
+  }
+
+  if (body.action === 'close') {
+    let price = Number(body.price);
+    if (!Number.isFinite(price)) {
+      const position = (await paper.state()).positions.find((p) => p.id === body.id);
+      if (!position) {
+        sendJson(res, 404, { error: `no open position ${body.id}` });
+        return;
+      }
+      price = (await prices.getQuote(position.symbol)).price;
+    }
+
+    const result = await paper.close(body.id, price, 'user');
+    sendJson(res, result.ok ? 200 : 400, result);
+    return;
+  }
+
+  if (body.action === 'cancel') {
+    const result = await paper.cancelOrder(body.id, 'user');
+    sendJson(res, result.ok ? 200 : 404, result);
+    return;
+  }
+
+  if (body.action === 'restart') {
+    // 23b §11 calls resetting a mistake, so this archives rather than erases.
+    sendJson(res, 200, await paper.restart(body.reason));
+    return;
+  }
+
+  sendJson(res, 400, { error: 'action must be config, close, cancel or restart' });
+}
+
+/** /api/drawings — Qwen's chart objects, readable and deletable from the UI. */
+async function handleDrawings(req, res, url) {
+  if (req.method === 'GET') {
+    const symbol = url.searchParams.get('symbol');
+    const objects = await drawings.list(symbol || undefined);
+
+    // Measured against price so the panel shows the same thing the model sees.
+    let evaluated = [];
+    if (symbol && objects.length) {
+      try {
+        const analysis = await market.analyze(symbol, url.searchParams.get('interval') || '15', [], {
+          all: true,
+        });
+        evaluated = drawings.evaluate(objects, {
+          price: analysis.price,
+          atr: analysis.indicators.atr,
+          candles: analysis.candles,
+        });
+      } catch {
+        evaluated = [];
+      }
+    }
+
+    sendJson(res, 200, { max: drawings.MAX_PER_SYMBOL, objects, evaluated });
+    return;
+  }
+
+  if (req.method === 'DELETE') {
+    const result = await drawings.remove(url.searchParams.get('id') || '');
+    sendJson(res, result.ok ? 200 : 404, result);
+    return;
+  }
+
+  sendJson(res, 405, { error: `${req.method} not allowed on /api/drawings` });
+}
+
 function serveStatic(req, res, urlPath) {
   let filePath = path.join(ROOT, urlPath === '/' ? 'index.html' : urlPath);
 
@@ -178,7 +412,8 @@ function serveStatic(req, res, urlPath) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const urlPath = decodeURIComponent(new URL(req.url, `http://${req.headers.host}`).pathname);
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const urlPath = decodeURIComponent(url.pathname);
 
   try {
     if (urlPath === '/api/chat' && req.method === 'POST') {
@@ -191,10 +426,58 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (urlPath === '/api/autotrade') {
+      await handleAutotrade(req, res, url);
+      return;
+    }
+
+    if (urlPath === '/api/memory') {
+      await handleMemory(req, res, url);
+      return;
+    }
+
+    if (urlPath === '/api/paper') {
+      await handlePaper(req, res, url);
+      return;
+    }
+
+    if (urlPath === '/api/drawings') {
+      await handleDrawings(req, res, url);
+      return;
+    }
+
+    // GET /api/knowledge?q=… — search the training corpus. Same index the
+    // model's own "look_up" goes through.
+    if (urlPath === '/api/knowledge') {
+      const q = url.searchParams.get('q');
+      sendJson(res, 200, {
+        ...knowledge.status(),
+        results: q ? knowledge.search(q, Number(url.searchParams.get('limit')) || 3) : [],
+      });
+      return;
+    }
+
+    // GET /api/analysis?symbol=…&interval=15&indicators=ema,rsi — the same
+    // chart read Auto mode feeds the model, without spending a model run on it.
+    if (urlPath === '/api/analysis') {
+      const symbol = url.searchParams.get('symbol');
+      if (!symbol) {
+        sendJson(res, 400, { error: 'pass ?symbol=' });
+        return;
+      }
+
+      const analysis = await market.analyze(
+        symbol,
+        url.searchParams.get('interval') || '15',
+        listParam(url, 'indicators'),
+      );
+      sendJson(res, 200, { ...analysis, text: market.formatAnalysis(analysis) });
+      return;
+    }
+
     // GET /api/price?symbols=CRYPTO:BTCUSD,OANDA:XAUUSD — also drives the
     // live quote chip in the chat header.
     if (urlPath === '/api/price') {
-      const url = new URL(req.url, `http://${req.headers.host}`);
       const symbols = (url.searchParams.get('symbols') || url.searchParams.get('symbol') || '')
         .split(',')
         .map((s) => s.trim())
@@ -224,7 +507,19 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+// The session's only way to reach the model.
+session.configure(ollamaChat);
+
+server.listen(PORT, async () => {
   console.log(`\n  Charts + Qwen   http://localhost:${PORT}`);
-  console.log(`  Ollama proxy →  ${OLLAMA}\n`);
+  console.log(`  Ollama proxy →  ${OLLAMA}`);
+
+  const corpus = await knowledge.load();
+  console.log(
+    corpus.ok
+      ? `  Textbook        ${corpus.notes} notes, ${corpus.sections} sections indexed`
+      : `  Textbook        NOT FOUND — ${corpus.error}\n                  set TRADING_NOTES to the vault path`,
+  );
+
+  console.log('  Autotrade       asleep — arm it from Auto mode\n');
 });

@@ -36,7 +36,7 @@ Opens on `XAUUSD` (gold), 15m. Change the default at the top of [app.js](app.js)
 
 Detected on this machine:
 
-- **Runtime:** Ollama at `C:\Users\Amith kumar reddy\AppData\Local\Programs\Ollama\ollama.exe`
+- **Runtime:** Ollama at `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`
 - **API:** `http://127.0.0.1:11434`
 - **Model:** `qwen3:4b` (2.5 GB)
 
@@ -85,6 +85,12 @@ You can hit the same data directly:
 curl "http://localhost:3000/api/price?symbols=CRYPTO:BTCUSD,OANDA:XAUUSD"
 ```
 
+Or the full technical read Auto mode uses, without spending a model run on it:
+
+```bash
+curl "http://localhost:3000/api/analysis?symbol=OANDA:XAUUSD&interval=15&indicators=ema,rsi,macd"
+```
+
 **One caveat.** "The chart" is tracked from the URL hash. Changing symbol with the widget's *own*
 search box does not update the hash, and TradingView exposes no supported way for the page to read
 it back — [app.js](app.js) listens for the widget's `postMessage` traffic as a best-effort catch, but
@@ -104,6 +110,265 @@ OLLAMA_HOST=http://127.0.0.1:11434 npm start
 If `QWEN_MODEL` isn't installed, the server falls back to any model with "qwen" in the name, then to
 the first installed model. The header shows whichever it actually resolved.
 
+## Modes
+
+The **Open** button in the chat header leads to [page.html](page.html), a rail of four modes.
+Only Auto is built; Strategy, Dials and Memory are empty pages waiting for content. The rail
+itself lives in [modes.js](modes.js) — add a mode by adding a line there and an html file.
+
+### Auto mode
+
+[auto.html](auto.html) is the chart again, with Qwen working next to it on a loop instead of
+waiting to be asked.
+
+**The toolbar drives both.** Symbol, timeframe, chart style and the indicator chips rebuild the
+TradingView widget *and* change what gets computed server-side for the model. That coupling is
+the point: the widget is a cross-origin iframe, so the page cannot read a single price or
+indicator back out of it. The only way the model and the screen stay in agreement is for both to
+be driven from the same state. Switch on RSI and MACD and the model gets RSI and MACD — never one
+without the other.
+
+**What Qwen actually sees.** Not a screenshot. [market.js](market.js) re-fetches the same series
+server-side and computes the read itself: 200 candles, EMA/SMA/RSI/MACD/Bollinger/ATR/Stochastic/
+volume, swing pivots collapsed into support and resistance levels, market structure, and the last
+12 candles as raw OHLC. That, plus the live spot quote and its own memory, is the prompt.
+
+**Drawing tools.** The `✎ Draw` button shows and hides TradingView's own drawing palette —
+trendlines, fibs, shapes, all of it, inside the widget. What the page *cannot* do is read those
+drawings back or place one for you; the iframe allows neither. So `+ Support`, `+ Resistance` and
+`+ Note` sit beside it: they write the level straight into Qwen's memory, which is how a line you
+care about reaches the model. Draw it for your eyes, mark it for Qwen's.
+
+### Autotrade — the only thing that wakes Qwen
+
+Nothing reaches the model until **Autotrade** is pressed. With it off the chart still renders and
+`/api/price` and `/api/analysis` still answer, but Ollama is never called and not a byte is written
+to memory.
+
+That is enforced in [session.js](session.js), not in the browser: `tick()` is the only path to the
+model in the codebase and it returns immediately unless the session is armed. There is deliberately
+no endpoint that runs the model once — "asleep unless Autotrade is on" is a property of the server,
+so it holds no matter what the page does.
+
+Pressing it arms the session and runs immediately, then repeats on the chosen interval. Pressing it
+again disarms. A run already in flight is left to finish — it was started while armed and its
+memory write belongs to that session — and the status reads `finishing last run…` until it drains.
+
+**The loop lives on the server**, chained with `setTimeout` rather than `setInterval` so a slow run
+can never stack up behind itself. Three reasons it is not in the browser: a background tab has its
+timers clamped to ~1 minute by Chrome, which would quietly break the shorter intervals; closing the
+tab should not silently kill a running session; and paper positions, when they arrive, need to
+outlive a page load. The page polls `/api/autotrade?since=<seq>` every 2s and renders what is new.
+
+Changing symbol, timeframe or indicators while armed retunes the live session rather than
+restarting it, so Qwen follows whatever is on screen. `Focus` sends a one-off instruction with the
+next run and is then cleared. `think` lets qwen3 reason first — noticeably sharper, but a 4B model
+takes minutes rather than the ~40–60s a plain run costs, so it is off by default.
+
+Only the tab that armed the session may retune it. Every open Auto page polls the same session, so
+without that check a forgotten background tab could push its own symbol into a live session and
+switch instruments underneath a run. Other tabs watch, and say so in the status.
+
+### Paper trading
+
+Autotrade runs a paper account. The engine is [paper.js](paper.js), and it is built to the vault's
+spec rather than invented — the journal fields are note 23b §7, the risk arithmetic is note 22, the
+fill and cost assumptions are 23b §3 and §6.
+
+**The model never chooses size.** It states a direction, a stop and a target; the engine computes
+size from the account's fixed risk fraction. That is note 22 §4 — *stop first, size second* — and it
+is the one split that stops a model which wants a bigger position from quietly widening its own
+risk.
+
+**Three ways in** (note 04 §3), and the choice is part of the trade:
+
+| Order | Guarantees | Rests where | For |
+| --- | --- | --- | --- |
+| `market` | Execution, not price | — | Being in matters more than the price |
+| `limit` | Price, not execution | Buy **below** market, sell **above** | Waiting for price to come to you |
+| `stop` | Execution once triggered | Buy **above** market, sell **below** | Breakout and breakdown entries |
+
+All four placements are enforced, because getting one backwards is note 04 §9's *wrong side* failure
+and it is silent — a buy limit above market just fills instantly at a worse price and looks like a
+normal trade afterwards. Refusals name the fix:
+
+```
+REFUSED order: a BUY STOP rests ABOVE market — 63816 is at or below the current 64,216.00.
+               Use a buy limit to wait for a pullback.
+```
+
+A resting order carries its stop and target with it (a bracket, §3.4) and expires after
+`expires_bars` — §3.3's GTD — because a breakout order still sitting there tomorrow is not the trade
+that was reasoned about.
+
+**The simulator is deliberately pessimistic**, because 23b §3 is blunt that every unmodelled detail
+flatters you and none of the errors run the other way:
+
+| Assumption | Why |
+| --- | --- |
+| Fills need price to trade **through** a level, not touch it | 23b §3 — touch-fills ignore queue position |
+| A buy limit needs price through it **by the spread** | 04 §1 — charts are drawn from the bid, so a chart low of X was never buyable at X |
+| Stop entries pay spread **and** slippage | 04 §3.2 — a stop becomes a market order when it triggers |
+| Stop exits pay slippage of 0.5 × spread | 23b §6 |
+| The full spread is charged across the round trip | Entry at ask, exit at bid |
+| A bar spanning both stop and target is assumed to have hit the **stop** | A candle does not record the order |
+
+A worked example from testing: a 2R target filled at **1.974R**, the difference being spread and
+the through-the-level rule. That gap is the point.
+
+**Every rejection is a lesson.** The engine refuses trades that break the doctrine and returns the
+reason in plain language, which is fed into the next run's prompt. Live refusals seen in testing:
+
+```
+REFUSED trade: stop is 0.24 × ATR from entry, inside normal noise (minimum 0.5 × ATR = 93.36)
+REFUSED stop move on t1: that moves the stop against you (63500 → 63000 on a long).
+                         A stop only ever moves in the direction that reduces risk.
+```
+
+Gates enforced: stop on the correct side of entry, stop ≥ 0.5 × ATR (note 22 §4), 1% risk per trade,
+6% total open risk, 2% per symbol, max 3 positions, daily loss limit −3R (note 22 §8).
+
+Metrics are in R, not currency, because currency depends on size: expectancy, profit factor, max
+drawdown, MAE/MFE, and **rule adherence** — kept as a separate column from P&L because 23b §11 warns
+that a profitable period of rule-breaking is the most damaging outcome there is. The panel also
+states what the sample size actually licenses you to conclude, which under 30 trades is nothing.
+
+There is no reset button. `restart` archives the journal into the same file rather than erasing it,
+because 23b §11 lists resetting as removing "the only thing being simulated".
+
+Set the starting balance to your real intended capital in **Positions → Account settings** before
+the first trade. It defaults to 2000 as a placeholder; 23b §6 is explicit that a round default
+teaches nothing.
+
+### Watching a trade live
+
+A run that opens a position gets a **ticker in the feed** — direction, size, entry, the live price,
+stop, target, and the P&L in both currency and R, refreshed every 5 seconds while the position is
+open. When it closes the ticker freezes on its final result and the badge changes from `LIVE` to
+`stop` or `target`, so scrolling back through the feed shows how each trade actually ended rather
+than a number frozen at the moment of entry.
+
+Resting orders appear in **Positions** above the open ones, with how many bars they have left before
+they expire. Both can be closed or cancelled by hand there.
+
+### Watching several markets
+
+Autotrade rotates. The `trading …` strip above the account opens into a chip per watchlist symbol,
+with shortcuts for **All / Crypto / Forex / Just the chart**. Each run analyses the next symbol in
+the rotation and the strip shows whose turn is next.
+
+It rotates rather than analysing everything each cycle because a 4B model takes 40–90s per chart —
+thirteen symbols per cycle would put twenty minutes between one look at a symbol and the next. One
+chart per run keeps each look fast and gives every symbol a regular turn.
+
+**Positions are marked on every symbol, every run**, whether or not it is that symbol's turn. This
+matters more than the rotation itself: a stop that only triggers while you happen to be watching is
+not a stop. Verified — a run analysing EURUSD stopped out a BTC position at −1.077R and expired a
+resting ETH order, neither of which it was looking at.
+
+One account is shared across all of them, so the 6% total-open-risk cap and the daily loss limit
+apply across the whole rotation, not per symbol.
+
+The model is told it may hold positions on symbols it cannot see, that their stops are being watched
+for it, and that it should not close or adjust a position whose chart it does not have in front of
+it that run.
+
+### Which symbol is being traded
+
+The chips decide it, and nothing else. The chart is a cross-origin iframe: switching symbol
+**inside** it — its own search box or its own watchlist — cannot be read back by the page, so it
+does not change what is being traded. The two can disagree on screen, which is why the rotation is
+stated explicitly above the account.
+
+### Qwen's drawing tools
+
+The widget is a cross-origin iframe, so nothing the model draws appears on it — and per note 16b
+§10 that turns out not to matter, because every drawing tool has an exact computable equivalent and
+the note is explicit that *a mark which cannot become a number cannot be tested*. So Qwen draws in
+numbers, in [drawings.js](drawings.js), and each object is re-measured against live candles every
+run and reported back as a distance in ATR.
+
+| Tool | Stored as | Reported each run |
+| --- | --- | --- |
+| Ray | A price, valid from a bar onward | Distance from price, above/below |
+| Zone | `[low, high]` | Whether price is inside, else distance to the edge |
+| Trendline | Two anchors → `price = a + b × bar` | Its value at the current bar, and touch count |
+| Fib | Swing high/low | All five levels, and the nearest |
+
+Three rules from 16b §8 are enforced rather than merely stated, because a model asked politely to
+keep a tidy chart will not: **at most 8 objects per symbol**, **every object must be named**, and
+objects carry a birth bar so they are rays rather than infinite lines. Anything price has left by
+more than 4 ATR is flagged for deletion. Browse and delete them in the **Drawings** tab.
+
+### Qwen's textbook
+
+Your vault at `teach qwen basics/all basics of trading` is indexed at startup — 29 notes, 360
+sections ([knowledge.js](knowledge.js)). It is far too large for a 4B context, so it is split two
+ways:
+
+- **Doctrine** — a compact card distilled from notes 22, 23b, 16b, 11 and 17: the rules that govern
+  a decision. Injected into every run, never left to retrieval luck.
+- **Lookup** — everything else, searched on demand. The model asks for one topic per run via
+  `look_up` and the matching section arrives on the next run.
+
+Point it elsewhere with `TRADING_NOTES=/path/to/notes npm start`. Search it yourself:
+
+```bash
+curl "http://localhost:3000/api/knowledge?q=position%20sizing%20ATR"
+```
+
+### All indicators, not just the drawn ones
+
+The toolbar chips decide what is *drawn on the chart*. Autotrade computes the full set regardless —
+a model deciding whether to risk money should not be reading a deliberately partial chart. Beyond
+the eight chips: ADX/DMI, CCI, Williams %R, ROC, StochRSI, Keltner, Donchian, OBV, MFI, session
+VWAP, floor pivots, a least-squares regression channel with R², Supertrend and Ichimoku.
+
+The regression channel is there because 16b §3.3 calls it the objective version of a trendline —
+a bar range determines it uniquely, and its R² says whether a straight line describes the move at
+all, which a hand-drawn trendline never tells you.
+
+### Qwen's memory
+
+[qwen-memory.json](qwen-memory.json) is the file the model reads and writes. Managed by
+[memory.js](memory.js), browsable in the panel's **Memory** tab, and plain JSON you can open and
+edit yourself.
+
+Reading works by injection — every run puts the relevant slice into the prompt. Writing works by
+protocol: the model returns `remember` / `forget` / `resolve` arrays in its JSON reply, and
+`applyWrites()` validates and applies them. It never touches the filesystem itself. Its reach is
+exactly one file, in one shape, and every write is attributable to the run that made it.
+
+| Kind | What it holds |
+| --- | --- |
+| `rule` | A standing instruction it follows every run. Pinned, never pruned. |
+| `lesson` | Something it concluded from watching this market — the point of the exercise |
+| `level` | A price that mattered, and what happened there |
+| `observation` | Current conditions. Cheap and disposable |
+| `prediction` | A falsifiable call with a horizon, written `open` and scored later |
+
+Predictions are what make this learning rather than note-taking. The model writes one with a
+direction, a price and a horizon; later runs get it back with the current price and close it as
+`right`, `wrong` or `void` with a one-line lesson. Its running record is injected into every
+prompt, so being wrong is something it has to look at.
+
+Writes are capped at five entries per run, near-duplicates are dropped, and the file is pruned to
+500 entries — rules and open predictions survive pruning, everything else ages out.
+
+```bash
+curl "http://localhost:3000/api/memory?kind=lesson"
+```
+
+`GET` to read, `POST` to add, `DELETE ?id=…` to remove one, `DELETE` alone to wipe everything but
+the rules.
+
+### Gold is a special case
+
+Yahoo serves no spot XAUUSD candles (`XAUUSD=X` 404s), so Auto mode charts gold structure from
+COMEX futures (`GC=F`) while the spot quote still comes from `api.gold-api.com`. Futures carry a
+basis of a few dollars over spot. The chart read says so explicitly and tells the model to measure
+levels only against the candles, because the gap between the two is not a move.
+
 ## Files
 
 | File | Purpose |
@@ -111,9 +376,22 @@ the first installed model. The header shows whichever it actually resolved.
 | [index.html](index.html) | Two-pane shell |
 | [app.js](app.js) | Chart widget, watchlist, drag-to-resize divider, active symbol |
 | [chat.js](chat.js) | Streaming chat client, strips reasoning output, header quote |
-| [styles.css](styles.css) | Dark theme, split layout |
-| [server.js](server.js) | Static server, Ollama proxy, live-quote injection |
+| [styles.css](styles.css) | Dark theme, split layout, mode pages, Auto mode |
+| [server.js](server.js) | Static server, Ollama proxy, live-quote injection, mode APIs |
 | [prices.js](prices.js) | Symbol routing and quote lookup |
+| [page.html](page.html) | Mode landing page |
+| [modes.js](modes.js) | The four-mode rail, shared by every mode page |
+| [auto.html](auto.html) / [auto.js](auto.js) | Auto mode: toolbar, chart, feed, account, journal |
+| [session.js](session.js) | The Autotrade session — the only thing that may wake Qwen |
+| [market.js](market.js) | Candles and indicator math — the chart as numbers |
+| [analyst.js](analyst.js) | One run: prompt, model call, then apply what it asked for |
+| [paper.js](paper.js) | The paper account — sizing, fills, journal, metrics |
+| [drawings.js](drawings.js) | Qwen's drawing tools, in computable form |
+| [knowledge.js](knowledge.js) | The vault, indexed — doctrine card and on-demand lookup |
+| [memory.js](memory.js) | Qwen's memory file — schema, recall, validated writes |
+| `qwen-memory.json` | What it has learned |
+| `paper-account.json` | Positions, journal, archived runs |
+| `qwen-drawings.json` | Its chart objects |
 
 ## Widget vs. the Charting Library
 

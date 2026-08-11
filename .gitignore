@@ -12,3 +12,9 @@ npm-debug.log*
 # OS
 Thumbs.db
 .DS_Store
+
+# Qwen's runtime state — regenerated on first run, and it churns on every
+# Autotrade tick. Delete these lines if you want the learning record versioned.
+paper-account.json
+qwen-memory.json
+qwen-drawings.json

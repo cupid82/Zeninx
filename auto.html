@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Auto</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <nav class="modes">
+      <a class="back" href="index.html">← Chart</a>
+    </nav>
+
+    <main class="mode-body auto">
+      <!-- Top toolbar. Everything here drives both the chart and what the
+           model is given to read on the next run. -->
+      <div class="toolbar">
+        <div class="tb-group">
+          <select id="symbol" title="Symbol"></select>
+        </div>
+
+        <div class="tb-group" id="intervals" title="Timeframe"></div>
+
+        <div class="tb-group">
+          <select id="style" title="Chart style">
+            <option value="1">Candles</option>
+            <option value="9">Hollow candles</option>
+            <option value="8">Heikin Ashi</option>
+            <option value="0">Bars</option>
+            <option value="2">Line</option>
+            <option value="3">Area</option>
+          </select>
+        </div>
+
+        <div class="tb-group" id="tools">
+          <button type="button" data-tool="draw" title="Show TradingView's drawing palette">✎ Draw</button>
+          <button type="button" data-tool="support" title="Mark a support level for Qwen">+ Support</button>
+          <button type="button" data-tool="resistance" title="Mark a resistance level for Qwen">+ Resistance</button>
+          <button type="button" data-tool="note" title="Write a note into Qwen's memory">+ Note</button>
+        </div>
+
+        <div class="tb-group indicators" id="indicators" title="On the chart, and computed for Qwen"></div>
+      </div>
+
+      <div class="auto-body">
+        <div id="tv_chart"></div>
+
+        <div id="auto-divider" role="separator" aria-orientation="vertical"></div>
+
+        <aside class="panel">
+          <header class="panel-head">
+            <button type="button" id="autotrade" title="Wake Qwen and start the loop">Autotrade ▶</button>
+            <select id="every" title="How often Qwen looks at the chart">
+              <option value="60">every 1m</option>
+              <option value="300" selected>every 5m</option>
+              <option value="900">every 15m</option>
+              <option value="1800">every 30m</option>
+            </select>
+            <label class="check" title="Let qwen3 reason before answering — sharper, but several minutes per run on a 4B model">
+              <input type="checkbox" id="think" /> think
+            </label>
+            <span id="auto-status" data-state="asleep">asleep</span>
+          </header>
+
+          <input id="focus" type="text" autocomplete="off"
+                 placeholder="Focus for the next run (optional) — e.g. watch the 4418 rejection" />
+
+          <!-- Which markets Autotrade rotates through. The widget is a
+               cross-origin iframe, so changing symbol inside it does NOT
+               change any of this. -->
+          <details class="watching" id="watching">
+            <summary id="watching-summary"></summary>
+            <p class="hint">
+              One chart per run, then the next in the rotation — a 4B model takes 40–90s per chart.
+              Positions on every symbol are checked for stops and fills on <em>every</em> run,
+              whether or not it is that symbol's turn.
+            </p>
+            <div class="watch-chips" id="watch-chips"></div>
+            <div class="watch-actions">
+              <button type="button" data-watch="all">All</button>
+              <button type="button" data-watch="crypto">Crypto</button>
+              <button type="button" data-watch="forex">Forex</button>
+              <button type="button" data-watch="chart">Just the chart</button>
+            </div>
+          </details>
+
+          <!-- Paper account, always visible — it is the scoreboard -->
+          <div class="account" id="account"></div>
+
+          <nav class="tabs">
+            <button type="button" data-tab="feed" class="on">Feed</button>
+            <button type="button" data-tab="positions">Positions</button>
+            <button type="button" data-tab="journal">Journal</button>
+            <button type="button" data-tab="drawings">Drawings</button>
+            <button type="button" data-tab="memory">Memory</button>
+          </nav>
+
+          <section id="feed" class="tab-body"></section>
+
+          <section id="positions" class="tab-body" hidden>
+            <div id="order-list"></div>
+            <div id="pos-list"></div>
+
+            <details class="settings">
+              <summary>Account settings</summary>
+              <p class="hint">
+                Note 23b §6: set the balance to the capital you actually intend to trade, not a
+                round number. Only changeable before the first trade.
+              </p>
+              <label>Starting balance <input type="number" id="cfg-balance" min="1" step="1" /></label>
+              <label>Risk per trade %<input type="number" id="cfg-risk" min="0.1" max="5" step="0.1" /></label>
+              <label>Max open positions <input type="number" id="cfg-maxpos" min="1" max="10" step="1" /></label>
+              <button type="button" id="cfg-save">Save</button>
+              <p class="hint" id="cfg-msg"></p>
+            </details>
+          </section>
+
+          <section id="journal" class="tab-body" hidden>
+            <div id="metrics"></div>
+            <div id="journal-list"></div>
+          </section>
+
+          <section id="drawings" class="tab-body" hidden>
+            <p class="mem-meta" id="draw-meta"></p>
+            <div id="draw-list"></div>
+          </section>
+
+          <section id="memory" class="tab-body" hidden>
+            <div class="mem-controls">
+              <select id="mem-kind">
+                <option value="">all kinds</option>
+                <option value="rule">rules</option>
+                <option value="lesson">lessons</option>
+                <option value="level">levels</option>
+                <option value="prediction">predictions</option>
+                <option value="observation">observations</option>
+              </select>
+              <label class="check"><input type="checkbox" id="mem-mine" /> this symbol</label>
+              <button type="button" id="mem-refresh">Refresh</button>
+            </div>
+            <p class="mem-meta" id="mem-meta"></p>
+            <div id="mem-list"></div>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <script src="https://s3.tradingview.com/tv.js"></script>
+  <script src="modes.js"></script>
+  <script src="auto.js"></script>
+</body>
+</html>
