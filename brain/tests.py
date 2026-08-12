@@ -1,0 +1,1160 @@
+"""
+The self-test.
+
+    python -m brain selftest
+
+A learning system that is wrong is worse than one that does not exist: it is
+wrong with evidence attached, and it changes how real money would be risked. So
+the arithmetic is tested against cases where the answer is known by hand, and
+the permutation machinery is tested against data built to contain a signal and
+data built to contain none.
+
+Pure `unittest`, no fixtures directory, no network, no clock dependence. Every
+test builds its own world in a temporary directory and tears it down.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import brief as brief_mod
+from . import config, journal, mistakes as mistakes_mod, permutation, reflect
+from . import retrieval, rules as rules_mod, stats, strategies as strategies_mod
+from .jsonstore import StoreError, read_json, write_json
+from .models import Trade, stable_id
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+BASE = datetime(2026, 5, 1, tzinfo=timezone.utc)
+
+
+def at(day: int, hour: int = 10) -> str:
+    """
+    A timestamp `day` days out from a fixed base.
+
+    Tests that are not about timing space their trades days apart, so the
+    burst and revenge detectors — which are about timing — stay quiet and each
+    test measures only the thing it names.
+    """
+    return (BASE + timedelta(days=day, hours=hour)).isoformat().replace('+00:00', 'Z')
+
+
+def make_trade(
+    tid: str,
+    r: float = 1.0,
+    symbol: str = 'XAUUSD',
+    setup: str = 'test-setup',
+    mfe: float | None = None,
+    mae: float | None = None,
+    exit_reason: str = 'target',
+    followed_rules: bool = True,
+    target: float | None = 4500.0,
+    planned_rr: float | None = 2.0,
+    opened: str = '2026-08-01T10:00:00Z',
+    closed: str = '2026-08-01T12:00:00Z',
+    direction: str = 'long',
+    timeframe: str = '15m',
+) -> Trade:
+    """A trade with sane defaults; override only what the test is about."""
+    return Trade(
+        id=tid,
+        symbol=symbol,
+        timeframe=timeframe,
+        direction=direction,
+        setup_tag=setup,
+        opened_at=opened,
+        closed_at=closed,
+        entry_price=4400.0,
+        exit_price=4400.0 + r * 20,
+        stop_price=4380.0,
+        target_price=target,
+        r_multiple=r,
+        pnl_currency=r * 20,
+        risk_currency=20.0,
+        planned_rr=planned_rr,
+        exit_reason=exit_reason,
+        followed_rules=followed_rules,
+        mae=mae if mae is not None else (-0.3 if r > 0 else -1.0),
+        mfe=mfe if mfe is not None else (max(r, 0.2)),
+    )
+
+
+def trending_candles(n: int = 400, run: int = 20, seed: int = 7) -> list[dict]:
+    """
+    A price series with real momentum: long runs in one direction.
+
+    Deliberately autocorrelated, so a momentum strategy has something genuine to
+    find and the permutation test has something genuine to destroy.
+    """
+    rng = random.Random(seed)
+    price = 100.0
+    bars = []
+
+    for i in range(n):
+        drift = 0.004 if (i // run) % 2 == 0 else -0.004
+        step = drift + rng.gauss(0, 0.001)
+
+        open_price = price
+        close_price = price * math.exp(step)
+        high = max(open_price, close_price) * (1 + abs(rng.gauss(0, 0.0006)))
+        low = min(open_price, close_price) * (1 - abs(rng.gauss(0, 0.0006)))
+
+        bars.append(
+            {'time': 1_700_000_000_000 + i * 900_000, 'open': open_price,
+             'high': high, 'low': low, 'close': close_price, 'volume': 10.0}
+        )
+        price = close_price
+
+    return bars
+
+
+class TempRoot(unittest.TestCase):
+    """Points the whole package at a scratch directory for the duration."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        root = Path(self._dir.name)
+
+        self._saved = config.PATHS
+        config.PATHS = config.Paths(
+            root=root,
+            account=root / 'paper-account.json',
+            memory=root / 'qwen-memory.json',
+            brain_dir=root / 'brain-data',
+        )
+        config.PATHS.ensure()
+        self.root = root
+
+    def tearDown(self):
+        config.PATHS = self._saved
+        self._dir.cleanup()
+
+    def write_account(self, trades: list[dict], balance: float = 2000.0) -> None:
+        write_json(
+            config.PATHS.account,
+            {
+                'version': 1,
+                'config': {'startingBalance': 2000, 'riskPct': 0.01},
+                'balance': balance,
+                'openedAt': '2026-08-01T00:00:00Z',
+                'positions': [],
+                'orders': [],
+                'journal': trades,
+                'archives': [],
+            },
+        )
+
+    @staticmethod
+    def row(tid: str, r: float, **kwargs) -> dict:
+        trade = make_trade(tid, r, **kwargs)
+        data = trade.to_dict()
+        data['datetime_utc'] = data.pop('opened_at')
+        data['closed_utc'] = data.pop('closed_at')
+        return data
+
+
+# ---------------------------------------------------------------------------
+# stats
+# ---------------------------------------------------------------------------
+
+
+class TestStats(unittest.TestCase):
+    def test_empty_is_not_an_error(self):
+        summary = stats.summarise([])
+        self.assertEqual(summary.n, 0)
+        self.assertIsNone(summary.expectancy)
+        self.assertEqual(summary.total_r, 0.0)
+
+    def test_worked_example(self):
+        # 3 wins at +2R, 2 losses at -1R: total +4R over 5, expectancy +0.8R
+        summary = stats.summarise([2, 2, 2, -1, -1])
+        self.assertEqual(summary.n, 5)
+        self.assertEqual(summary.total_r, 4.0)
+        self.assertAlmostEqual(summary.expectancy, 0.8, places=3)
+        self.assertEqual(summary.wins, 3)
+        self.assertEqual(summary.losses, 2)
+        self.assertEqual(summary.win_rate, 60.0)
+        self.assertAlmostEqual(summary.profit_factor, 3.0, places=2)
+
+    def test_profit_factor_is_none_not_infinity(self):
+        self.assertIsNone(stats.summarise([1, 2, 3]).profit_factor)
+
+    def test_max_drawdown_by_hand(self):
+        # running: 1, 0, -2, 1  -> peak 1, trough -2, drawdown 3
+        self.assertAlmostEqual(stats.max_drawdown([1, -1, -2, 3]), 3.0, places=6)
+
+    def test_max_drawdown_of_a_pure_uptrend_is_zero(self):
+        self.assertEqual(stats.max_drawdown([1, 1, 1]), 0.0)
+
+    def test_drawdown_depends_on_order(self):
+        # Same trades, same total, different worst moment.
+        interleaved = stats.max_drawdown([1, -1, 1, -1])   # peak 1, trough 0
+        clustered = stats.max_drawdown([1, 1, -1, -1])     # peak 2, trough 0
+        self.assertEqual(interleaved, 1.0)
+        self.assertEqual(clustered, 2.0)
+
+    def test_a_loss_at_the_very_start_is_still_a_drawdown(self):
+        # Equity opens at zero, so the first loss is an immediate new trough.
+        self.assertEqual(stats.max_drawdown([-2, 1, 1, 1]), 2.0)
+
+    def test_loss_streak(self):
+        self.assertEqual(stats.longest_loss_streak([1, -1, -1, -1, 1, -1]), 3)
+        self.assertEqual(stats.longest_loss_streak([1, 1]), 0)
+
+    def test_wilson_stays_inside_the_unit_interval(self):
+        low, high = stats.wilson_interval(4, 5)
+        self.assertGreaterEqual(low, 0.0)
+        self.assertLessEqual(high, 1.0)
+        # The naive interval would exceed 1 here; that is the whole point.
+        self.assertLess(high, 1.0)
+
+    def test_wilson_narrows_with_more_data(self):
+        small = stats.wilson_interval(8, 10)
+        large = stats.wilson_interval(80, 100)
+        self.assertLess(large[1] - large[0], small[1] - small[0])
+
+    def test_wilson_handles_zero_trials(self):
+        self.assertEqual(stats.wilson_interval(0, 0), (0.0, 0.0))
+
+    def test_bootstrap_brackets_the_mean(self):
+        values = [1.0, -1.0, 2.0, -1.0, 3.0, -1.0, 1.5, -1.0]
+        low, high = stats.bootstrap_ci(values, rounds=500, seed=1)
+        mean = sum(values) / len(values)
+        self.assertLess(low, mean)
+        self.assertGreater(high, mean)
+
+    def test_bootstrap_declines_tiny_samples(self):
+        self.assertIsNone(stats.bootstrap_ci([1.0, 2.0], seed=1))
+
+    def test_expectancy_delta_is_safe_when_one_side_is_empty(self):
+        self.assertEqual(stats.expectancy_delta([], [1.0]), 0.0)
+        self.assertEqual(stats.expectancy_delta([1.0], []), 0.0)
+
+    def test_verdict_refuses_to_call_an_edge_early(self):
+        text = stats.describe_edge(stats.summarise([2.0] * 10))
+        self.assertIn('too few', text)
+
+    def test_verdict_names_a_losing_system(self):
+        text = stats.describe_edge(stats.summarise([-1.0] * 25))
+        self.assertIn('losing money', text)
+
+
+# ---------------------------------------------------------------------------
+# permutation
+# ---------------------------------------------------------------------------
+
+
+class TestPValue(unittest.TestCase):
+    def test_never_reports_zero(self):
+        p = permutation.p_value_from_null(100.0, [0.0] * 999, tail='greater')
+        self.assertGreater(p, 0.0)
+        self.assertAlmostEqual(p, 1 / 1000, places=6)
+
+    def test_a_typical_value_is_not_significant(self):
+        null = list(range(100))
+        self.assertGreater(permutation.p_value_from_null(50, null, 'greater'), 0.4)
+
+    def test_empty_null_means_no_evidence(self):
+        self.assertEqual(permutation.p_value_from_null(1.0, [], 'greater'), 1.0)
+
+    def test_rejects_an_unknown_tail(self):
+        with self.assertRaises(ValueError):
+            permutation.p_value_from_null(1.0, [1.0], tail='sideways')
+
+
+class TestLabelPermutation(unittest.TestCase):
+    def test_finds_a_real_difference(self):
+        values = [-1.0] * 10 + [2.0] * 10
+        cohort = [True] * 10 + [False] * 10
+
+        result = permutation.label_permutation_test(values, cohort, 1000, seed=1, tail='less')
+        self.assertAlmostEqual(result.observed, -3.0, places=6)
+        self.assertLess(result.p_value, 0.01)
+        self.assertTrue(result.significant)
+
+    def test_finds_nothing_when_there_is_nothing(self):
+        # Both halves hold the same mix, so the label carries no information.
+        # The pairing matters: alternating labels over alternating values would
+        # hand every winner to one side and test the opposite of what is meant.
+        values = [1.0, -1.0, 1.0, -1.0] * 5
+        cohort = [True, True, False, False] * 5
+
+        result = permutation.label_permutation_test(values, cohort, 1000, seed=1, tail='less')
+        self.assertAlmostEqual(result.observed, 0.0, places=6)
+        self.assertFalse(result.significant)
+        self.assertGreater(result.p_value, 0.05)
+
+    def test_a_cohort_of_everything_proves_nothing(self):
+        result = permutation.label_permutation_test([1.0, 2.0], [True, True], 100, seed=1)
+        self.assertEqual(result.p_value, 1.0)
+        self.assertFalse(result.significant)
+
+    def test_mismatched_lengths_are_rejected(self):
+        with self.assertRaises(ValueError):
+            permutation.label_permutation_test([1.0], [True, False], 10)
+
+    def test_is_deterministic_for_a_given_seed(self):
+        values = [-1.0] * 8 + [1.5] * 8
+        cohort = [True] * 8 + [False] * 8
+        a = permutation.label_permutation_test(values, cohort, 500, seed=42)
+        b = permutation.label_permutation_test(values, cohort, 500, seed=42)
+        self.assertEqual(a.p_value, b.p_value)
+
+
+class TestBarPermutation(unittest.TestCase):
+    def setUp(self):
+        self.candles = trending_candles(120)
+
+    def test_length_is_preserved(self):
+        out = permutation.permute_bars(self.candles, seed=1)
+        self.assertEqual(len(out), len(self.candles))
+
+    def test_every_bar_is_a_valid_bar(self):
+        out = permutation.permute_bars(self.candles, seed=3)
+        for i, bar in enumerate(out):
+            self.assertGreaterEqual(bar['high'], max(bar['open'], bar['close']), f'bar {i}')
+            self.assertLessEqual(bar['low'], min(bar['open'], bar['close']), f'bar {i}')
+            self.assertGreater(bar['low'], 0, f'bar {i}')
+
+    def test_the_warm_up_prefix_is_left_alone(self):
+        out = permutation.permute_bars(self.candles, start_index=30, seed=5)
+        for original, rebuilt in zip(self.candles[:31], out[:31]):
+            self.assertEqual(original['close'], rebuilt['close'])
+
+    def test_total_drift_survives_the_shuffle(self):
+        """
+        Sum of log returns is a permutation invariant.
+
+        Both the gap stream and the body stream are shuffled, and a shuffle
+        preserves a sum — so first-to-last return must come out identical. If
+        this ever fails, the reconstruction has introduced or destroyed drift
+        and every p-value from a return-based metric is wrong.
+        """
+        out = permutation.permute_bars(self.candles, seed=11)
+        original = math.log(self.candles[-1]['close'] / self.candles[0]['close'])
+        shuffled = math.log(out[-1]['close'] / out[0]['close'])
+        self.assertAlmostEqual(original, shuffled, places=9)
+
+    def test_the_order_is_actually_destroyed(self):
+        out = permutation.permute_bars(self.candles, seed=13)
+        same = sum(
+            1 for a, b in zip(self.candles[1:], out[1:]) if abs(a['close'] - b['close']) < 1e-9
+        )
+        self.assertLess(same, len(self.candles) // 4)
+
+    def test_unknown_keys_ride_along(self):
+        out = permutation.permute_bars(self.candles, seed=1)
+        self.assertIn('volume', out[-1])
+        self.assertIn('time', out[-1])
+
+    def test_same_seed_same_series(self):
+        a = permutation.permute_bars(self.candles, seed=99)
+        b = permutation.permute_bars(self.candles, seed=99)
+        self.assertEqual([bar['close'] for bar in a], [bar['close'] for bar in b])
+
+    def test_different_seed_different_series(self):
+        a = permutation.permute_bars(self.candles, seed=1)
+        b = permutation.permute_bars(self.candles, seed=2)
+        self.assertNotEqual([bar['close'] for bar in a], [bar['close'] for bar in b])
+
+    def test_rejects_too_few_candles(self):
+        with self.assertRaises(ValueError):
+            permutation.permute_bars(self.candles[:2], seed=1)
+
+    def test_rejects_a_non_positive_price(self):
+        broken = [dict(bar) for bar in self.candles[:10]]
+        broken[3]['low'] = 0.0
+        with self.assertRaises(ValueError):
+            permutation.permute_bars(broken, seed=1)
+
+    def test_rejects_an_out_of_range_start_index(self):
+        with self.assertRaises(ValueError):
+            permutation.permute_bars(self.candles, start_index=len(self.candles), seed=1)
+
+
+class TestStrategyPermutation(unittest.TestCase):
+    """The end-to-end MCPT: a real edge should pass, a fake one should not."""
+
+    @staticmethod
+    def momentum(candles) -> float:
+        """Yesterday's direction predicts today's. Needs the real order."""
+        total = 0.0
+        previous = 0.0
+        for bar in candles:
+            step = math.log(bar['close'] / bar['open'])
+            if previous > 0:
+                total += step
+            elif previous < 0:
+                total -= step
+            previous = step
+        return total
+
+    @staticmethod
+    def buy_and_hold(candles) -> float:
+        """Owns the drift and nothing else — a permutation invariant."""
+        return math.log(candles[-1]['close'] / candles[0]['close'])
+
+    def test_a_genuine_edge_beats_the_shuffles(self):
+        candles = trending_candles(400, run=25, seed=3)
+        result = permutation.strategy_permutation_test(
+            candles, self.momentum, n_permutations=100, seed=1
+        )
+        self.assertTrue(result.significant, result.describe())
+        self.assertLess(result.p_value, 0.05)
+
+    def test_buying_and_holding_shows_no_edge(self):
+        """
+        It makes money on a rising series and still fails, correctly.
+
+        This is the test that proves the method does what it claims: profit is
+        not evidence. Buy-and-hold scores exactly the same on every shuffled
+        market, so it has demonstrated no skill at all, and the p-value says so.
+        """
+        candles = trending_candles(300, run=300, seed=4)
+        result = permutation.strategy_permutation_test(
+            candles, self.buy_and_hold, n_permutations=50, seed=1
+        )
+        self.assertGreater(self.buy_and_hold(candles), 0)
+        self.assertFalse(result.significant)
+
+
+# ---------------------------------------------------------------------------
+# storage
+# ---------------------------------------------------------------------------
+
+
+class TestJsonStore(TempRoot):
+    def test_missing_file_returns_the_default(self):
+        self.assertEqual(read_json(self.root / 'nope.json', default={'a': 1}), {'a': 1})
+
+    def test_round_trip(self):
+        path = self.root / 'x.json'
+        write_json(path, {'hello': 'wörld — ok'})
+        self.assertEqual(read_json(path)['hello'], 'wörld — ok')
+
+    def test_unicode_is_not_escaped_on_disk(self):
+        path = self.root / 'u.json'
+        write_json(path, {'text': 'stopped out — again'})
+        self.assertIn('—', path.read_text(encoding='utf-8'))
+
+    def test_corrupt_json_raises_rather_than_silently_resetting(self):
+        path = self.root / 'bad.json'
+        path.write_text('{not json', encoding='utf-8')
+        with self.assertRaises(StoreError):
+            read_json(path, default={})
+
+    def test_no_temp_files_are_left_behind(self):
+        path = self.root / 'y.json'
+        write_json(path, {'a': 1})
+        leftovers = [p for p in self.root.iterdir() if p.name.startswith('.')]
+        self.assertEqual(leftovers, [])
+
+
+# ---------------------------------------------------------------------------
+# journal
+# ---------------------------------------------------------------------------
+
+
+class TestJournal(TempRoot):
+    def test_no_account_file_is_not_an_error(self):
+        self.assertEqual(journal.load_trades(), [])
+
+    def test_reads_and_orders_by_close_time(self):
+        self.write_account([
+            self.row('t2', 1.0, closed='2026-08-02T10:00:00Z'),
+            self.row('t1', -1.0, closed='2026-08-01T10:00:00Z'),
+        ])
+        self.assertEqual([t.id for t in journal.load_trades()], ['t1', 't2'])
+
+    def test_includes_archived_runs(self):
+        write_json(config.PATHS.account, {
+            'balance': 2000, 'positions': [], 'orders': [],
+            'journal': [self.row('t2', 1.0)],
+            'archives': [{'journal': [self.row('t1', -1.0)]}],
+        })
+        self.assertEqual({t.id for t in journal.load_trades()}, {'t1', 't2'})
+
+    def test_rebuilds_r_from_currency_when_absent(self):
+        row = self.row('t1', 0.0)
+        row.pop('r_multiple')
+        row['pnl_currency'] = 40.0
+        row['risk_currency'] = 20.0
+        self.write_account([row])
+        self.assertAlmostEqual(journal.load_trades()[0].r_multiple, 2.0, places=6)
+
+    def test_skips_a_row_that_cannot_be_expressed_in_r(self):
+        row = self.row('t1', 0.0)
+        row.pop('r_multiple')
+        row['risk_currency'] = 0
+        self.write_account([row])
+        self.assertEqual(journal.load_trades(), [])
+
+    def test_skips_rows_with_no_id(self):
+        row = self.row('t1', 1.0)
+        row['id'] = ''
+        self.write_account([row])
+        self.assertEqual(journal.load_trades(), [])
+
+    def test_absent_followed_rules_is_treated_as_followed(self):
+        row = self.row('t1', 1.0)
+        row.pop('followed_rules')
+        self.write_account([row])
+        self.assertTrue(journal.load_trades()[0].followed_rules)
+
+    def test_survives_junk_in_the_journal(self):
+        self.write_account([self.row('t1', 1.0)])
+        raw = json.loads(config.PATHS.account.read_text(encoding='utf-8'))
+        raw['journal'].append('not a dict')
+        config.PATHS.account.write_text(json.dumps(raw), encoding='utf-8')
+        self.assertEqual(len(journal.load_trades()), 1)
+
+    def test_account_snapshot(self):
+        self.write_account([self.row('t1', 1.0)], balance=2120.0)
+        snapshot = journal.account_snapshot()
+        self.assertEqual(snapshot['balance'], 2120.0)
+        self.assertEqual(snapshot['closed_trades'], 1)
+
+    def test_grouping(self):
+        trades = [make_trade('t1', 1, symbol='XAUUSD'), make_trade('t2', 1, symbol='BTCUSD')]
+        self.assertEqual(set(journal.by_symbol(trades)), {'XAUUSD', 'BTCUSD'})
+
+
+# ---------------------------------------------------------------------------
+# mistakes
+# ---------------------------------------------------------------------------
+
+
+class TestMistakes(unittest.TestCase):
+    def test_broke_rules(self):
+        found = mistakes_mod.detect([make_trade('t1', -1, followed_rules=False)])
+        self.assertIn('broke_rules', {m.code for m in found})
+
+    def test_gave_back_winner_and_costs_what_it_gave(self):
+        found = mistakes_mod.detect([make_trade('t1', -1.0, mfe=2.0, exit_reason='stop')])
+        gave = [m for m in found if m.code == 'gave_back_winner']
+        self.assertEqual(len(gave), 1)
+        self.assertAlmostEqual(gave[0].cost_r, 3.0, places=3)
+
+    def test_a_winner_is_not_a_given_back_winner(self):
+        found = mistakes_mod.detect([make_trade('t1', 2.0, mfe=2.5)])
+        self.assertNotIn('gave_back_winner', {m.code for m in found})
+
+    def test_stop_too_tight_only_when_the_stop_closed_it(self):
+        stopped = mistakes_mod.detect([make_trade('t1', -1.0, mfe=1.4, exit_reason='stop')])
+        manual = mistakes_mod.detect([make_trade('t2', -1.0, mfe=1.4, exit_reason='model')])
+        self.assertIn('stop_too_tight', {m.code for m in stopped})
+        self.assertNotIn('stop_too_tight', {m.code for m in manual})
+
+    def test_no_target(self):
+        found = mistakes_mod.detect([make_trade('t1', 1.0, target=None)])
+        self.assertIn('no_target', {m.code for m in found})
+
+    def test_poor_rr(self):
+        found = mistakes_mod.detect([make_trade('t1', 1.0, planned_rr=0.6)])
+        self.assertIn('poor_rr', {m.code for m in found})
+
+    def test_poor_rr_ignores_a_missing_plan(self):
+        found = mistakes_mod.detect([make_trade('t1', 1.0, planned_rr=None)])
+        self.assertNotIn('poor_rr', {m.code for m in found})
+
+    def test_near_miss_win(self):
+        found = mistakes_mod.detect([make_trade('t1', 1.5, mae=-0.95)])
+        self.assertIn('near_miss_win', {m.code for m in found})
+
+    def test_revenge_entry_inside_the_window(self):
+        trades = [
+            make_trade('t1', -1.0, opened='2026-08-01T09:00:00Z', closed='2026-08-01T10:00:00Z'),
+            make_trade('t2', -1.0, opened='2026-08-01T10:10:00Z', closed='2026-08-01T11:00:00Z'),
+        ]
+        found = mistakes_mod.detect(trades)
+        self.assertEqual({m.trade_id for m in found if m.code == 'revenge_entry'}, {'t2'})
+
+    def test_no_revenge_entry_outside_the_window(self):
+        trades = [
+            make_trade('t1', -1.0, opened='2026-08-01T09:00:00Z', closed='2026-08-01T10:00:00Z'),
+            make_trade('t2', -1.0, opened='2026-08-01T14:00:00Z', closed='2026-08-01T15:00:00Z'),
+        ]
+        found = mistakes_mod.detect(trades)
+        self.assertEqual([m for m in found if m.code == 'revenge_entry'], [])
+
+    def test_overtrading_flags_a_losing_burst(self):
+        trades = [
+            make_trade(f't{i}', -1.0,
+                       opened=f'2026-08-01T10:{i * 10:02d}:00Z',
+                       closed=f'2026-08-01T12:{i * 10:02d}:00Z')
+            for i in range(3)
+        ]
+        found = mistakes_mod.detect(trades)
+        self.assertEqual(len({m.trade_id for m in found if m.code == 'overtrading'}), 3)
+
+    def test_a_profitable_burst_is_not_overtrading(self):
+        trades = [
+            make_trade(f't{i}', 2.0,
+                       opened=f'2026-08-01T10:{i * 10:02d}:00Z',
+                       closed=f'2026-08-01T12:{i * 10:02d}:00Z')
+            for i in range(3)
+        ]
+        found = mistakes_mod.detect(trades)
+        self.assertEqual([m for m in found if m.code == 'overtrading'], [])
+
+    def test_a_clean_trade_is_flagged_for_nothing(self):
+        clean = make_trade('t1', 2.0, mfe=2.2, mae=-0.2, planned_rr=2.0)
+        self.assertEqual(mistakes_mod.detect([clean]), [])
+
+    def test_tally_sorts_by_cost(self):
+        trades = [
+            make_trade('t1', -1.0, mfe=3.0, exit_reason='stop'),
+            make_trade('t2', 1.0, target=None),
+        ]
+        tally = mistakes_mod.tally(mistakes_mod.detect(trades))
+        self.assertEqual(next(iter(tally)), 'gave_back_winner')
+
+    def test_every_type_has_a_usable_prescription(self):
+        for code, spec in mistakes_mod.TYPES.items():
+            text = spec.prescription.format(scope='on XAUUSD', n=7, threshold='1.5')
+            self.assertNotIn('{', text, f'{code} left a placeholder unfilled')
+            self.assertGreater(len(text), 20)
+
+
+# ---------------------------------------------------------------------------
+# rules
+# ---------------------------------------------------------------------------
+
+
+class TestRules(TempRoot):
+    @staticmethod
+    def _gave_back(prefix: str, count: int, first_day: int) -> list[Trade]:
+        return [
+            make_trade(f'{prefix}{i}', -1.0, mfe=2.0, exit_reason='stop', mae=-1.0,
+                       opened=at(first_day + i), closed=at(first_day + i, 12))
+            for i in range(count)
+        ]
+
+    @staticmethod
+    def _clean(prefix: str, count: int, first_day: int, r: float = 1.5) -> list[Trade]:
+        """Trades no detector fires on, at whatever result is wanted."""
+        return [
+            make_trade(f'{prefix}{i}', r, mfe=max(r, 0.1) + 0.1, mae=-0.2,
+                       exit_reason='target' if r > 0 else 'stop',
+                       opened=at(first_day + i), closed=at(first_day + i, 12))
+            for i in range(count)
+        ]
+
+    def _mixed_book(self) -> list[Trade]:
+        """Ten trades that gave back a winner, ten clean ones that worked."""
+        return self._gave_back('b', 10, 0) + self._clean('g', 10, 100)
+
+    def test_scoring_finds_the_gap(self):
+        trades = self._mixed_book()
+        scored = rules_mod.score_cohort(trades, {f'b{i}' for i in range(10)}, seed=1)
+        self.assertAlmostEqual(scored['effect_r'], 2.5, places=3)
+        self.assertLess(scored['p_value'], 0.01)
+        self.assertTrue(scored['significant'])
+
+    def test_scoring_an_empty_cohort_claims_nothing(self):
+        scored = rules_mod.score_cohort(self._mixed_book(), set(), seed=1)
+        self.assertEqual(scored['effect_r'], 0.0)
+        self.assertEqual(scored['p_value'], 1.0)
+
+    def test_a_real_pattern_becomes_a_candidate(self):
+        trades = self._mixed_book()
+        found = mistakes_mod.detect(trades)
+        proposals = rules_mod.propose_from_mistakes(trades, found, seed=1)
+        self.assertTrue(any(p.code == 'gave_back_winner' for p in proposals))
+
+    def test_too_little_evidence_proposes_nothing(self):
+        trades = [make_trade('b0', -1.0, mfe=2.0, exit_reason='stop'),
+                  make_trade('g0', 1.5)]
+        found = mistakes_mod.detect(trades)
+        self.assertEqual(rules_mod.propose_from_mistakes(trades, found, seed=1), [])
+
+    def test_a_losing_setup_is_proposed(self):
+        trades = (
+            [make_trade(f'l{i}', -1.0, setup='breakout-fade',
+                        opened=at(i), closed=at(i, 12)) for i in range(8)]
+            + [make_trade(f'w{i}', 1.5, setup='pullback',
+                          opened=at(100 + i), closed=at(100 + i, 12)) for i in range(8)]
+        )
+        proposals = rules_mod.propose_from_cohorts(trades, seed=1)
+        codes = {(p.code, p.scope_value) for p in proposals}
+        self.assertIn(('losing_setup', 'breakout-fade'), codes)
+
+    def test_rule_text_reads_as_english(self):
+        """A rule the model cannot parse is a rule it cannot follow."""
+        trades = (
+            [make_trade(f'l{i}', -1.0, setup='breakout-fade', symbol='BTCUSD',
+                        opened=at(i), closed=at(i, 12)) for i in range(8)]
+            + [make_trade(f'w{i}', 1.5, setup='pullback', symbol='XAUUSD',
+                          opened=at(100 + i), closed=at(100 + i, 12)) for i in range(8)]
+        )
+        for proposal in rules_mod.propose_from_cohorts(trades, seed=1):
+            self.assertNotIn('taking on ', proposal.text, proposal.text)
+            self.assertNotIn('{', proposal.text)
+            self.assertTrue(proposal.text[0].isupper(), proposal.text)
+
+    def test_a_merely_weaker_but_profitable_setup_is_not_banned(self):
+        trades = (
+            [make_trade(f'l{i}', 0.2, setup='slow') for i in range(8)]
+            + [make_trade(f'w{i}', 3.0, setup='fast') for i in range(8)]
+        )
+        proposals = rules_mod.propose_from_cohorts(trades, seed=1)
+        self.assertNotIn('slow', {p.scope_value for p in proposals})
+
+    def _promoted_book(self, trades: list[Trade]):
+        found = mistakes_mod.detect(trades)
+        proposals = rules_mod.propose_from_mistakes(trades, found, seed=1)
+        return rules_mod.reconcile([], proposals, trades, found, seed=1)
+
+    def test_promotion_needs_enough_evidence(self):
+        trades = self._mixed_book()
+        book, changes = self._promoted_book(trades)
+
+        promoted = [r for r in book if r.state == 'active']
+        self.assertTrue(promoted)
+        for rule in promoted:
+            self.assertGreaterEqual(rule.sample, config.PROMOTE_AFTER)
+            self.assertLessEqual(rule.p_value, config.MAX_P_VALUE)
+        self.assertTrue(changes['promoted'])
+
+    def test_promotion_freezes_a_baseline(self):
+        book, _ = self._promoted_book(self._mixed_book())
+        rule = next(r for r in book if r.state == 'active')
+        self.assertEqual(rule.baseline_sample, rule.sample)
+        self.assertEqual(rule.baseline_effect_r, rule.effect_r)
+
+    def test_ids_are_stable_so_evidence_accumulates(self):
+        trades = self._mixed_book()
+        first = rules_mod.propose_from_mistakes(trades, mistakes_mod.detect(trades), seed=1)
+        second = rules_mod.propose_from_mistakes(trades, mistakes_mod.detect(trades), seed=1)
+        self.assertEqual([r.id for r in first], [r.id for r in second])
+
+    def test_running_twice_does_not_duplicate_the_book(self):
+        trades = self._mixed_book()
+        found = mistakes_mod.detect(trades)
+        proposals = rules_mod.propose_from_mistakes(trades, found, seed=1)
+
+        book, _ = rules_mod.reconcile([], proposals, trades, found, seed=1)
+        again, _ = rules_mod.reconcile(book, proposals, trades, found, seed=1)
+
+        self.assertEqual(len(book), len(again))
+        self.assertEqual(len({r.id for r in again}), len(again))
+
+    def test_an_active_rule_whose_edge_vanishes_is_retired(self):
+        """
+        The mistake keeps happening, but it stops explaining anything.
+
+        Everything else in the book has got just as bad, so the gap the rule was
+        built on closes. That is the moment a rule has to come out of the prompt,
+        and it is measured, not guessed.
+        """
+        trades = self._mixed_book()
+        book, _ = self._promoted_book(trades)
+
+        rule = next(r for r in book if r.state == 'active' and r.code == 'gave_back_winner')
+        self.assertEqual(rule.baseline_sample, 10)
+
+        later = (
+            trades
+            + self._gave_back('b2', 10, 200)      # the mistake doubles
+            + self._clean('x', 45, 300, r=-1.5)   # and so does everything else
+        )
+        later_found = mistakes_mod.detect(later)
+        later_proposals = rules_mod.propose_from_mistakes(later, later_found, seed=1)
+        _, changes = rules_mod.reconcile(book, later_proposals, later, later_found, seed=1)
+
+        self.assertIn(rule.id, changes['retired'])
+        self.assertEqual(rule.state, 'retired')
+        self.assertIn('no longer supported', rule.retired_reason)
+
+    def test_a_working_rule_is_not_retired_for_going_quiet(self):
+        """
+        The trap this guards against.
+
+        A rule that works stops the mistake happening, so its cohort stops
+        growing. Retiring on "no new evidence" would delete exactly the rules
+        that are doing their job.
+        """
+        trades = self._mixed_book()
+        book, _ = self._promoted_book(trades)
+        rule = next(r for r in book if r.state == 'active')
+
+        # Twenty more trades and not one repeat of the mistake.
+        later = trades + self._clean('c', 20, 400)
+        later_found = mistakes_mod.detect(later)
+        later_proposals = rules_mod.propose_from_mistakes(later, later_found, seed=1)
+        _, changes = rules_mod.reconcile(book, later_proposals, later, later_found, seed=1)
+
+        self.assertNotIn(rule.id, changes['retired'])
+        self.assertEqual(rule.state, 'active')
+
+    def test_the_book_survives_a_round_trip_to_disk(self):
+        trades = self._mixed_book()
+        book, _ = self._promoted_book(trades)
+
+        rules_mod.save_rulebook(book)
+        reloaded = rules_mod.load_rulebook()
+
+        self.assertEqual(len(reloaded), len(book))
+        self.assertEqual({r.id for r in reloaded}, {r.id for r in book})
+        self.assertEqual(
+            {r.id for r in rules_mod.active_rules(reloaded)},
+            {r.id for r in rules_mod.active_rules(book)},
+        )
+
+    def test_stable_id_is_a_pure_function(self):
+        self.assertEqual(stable_id('r', 'a', 'b'), stable_id('r', 'a', 'b'))
+        self.assertNotEqual(stable_id('r', 'a', 'b'), stable_id('r', 'a', 'c'))
+
+
+# ---------------------------------------------------------------------------
+# strategies
+# ---------------------------------------------------------------------------
+
+
+DOC = '''---
+name: sweep-reversal
+markets: [XAUUSD, BTCUSD]
+timeframes: [15m]
+setup_tags: [sweep-reversal, liq-grab]
+tags: [reversal]
+---
+
+## Idea
+Price runs the obvious stops and fails to hold.
+
+## Entry
+- Close back inside the range
+
+## Stop
+Beyond the sweep wick.
+'''
+
+
+class TestStrategies(TempRoot):
+    def _write(self, text: str = DOC, name: str = 'sweep.md') -> Path:
+        path = config.PATHS.strategies_dir / name
+        path.write_text(text, encoding='utf-8')
+        return path
+
+    def test_frontmatter_and_sections(self):
+        strategy = strategies_mod.parse_strategy(self._write())
+        self.assertEqual(strategy.name, 'sweep-reversal')
+        self.assertEqual(strategy.markets, ['XAUUSD', 'BTCUSD'])
+        self.assertEqual(strategy.setup_tags, ['sweep-reversal', 'liq-grab'])
+        self.assertIn('idea', strategy.sections)
+        self.assertIn('stop', strategy.sections)
+        self.assertIn('stops', strategy.sections['idea'])
+
+    def test_a_document_with_no_frontmatter_still_parses(self):
+        strategy = strategies_mod.parse_strategy(self._write('## Idea\nSomething.\n', 'plain.md'))
+        self.assertEqual(strategy.name, 'plain')
+        self.assertEqual(strategy.setup_tags, ['plain'])
+
+    def test_matching_is_forgiving_about_spelling(self):
+        strategy = strategies_mod.parse_strategy(self._write())
+        for tag in ('sweep-reversal', 'Sweep Reversal', 'sweepreversal', 'sweep-reversal-gold'):
+            self.assertTrue(
+                strategies_mod.matches(strategy, make_trade('t1', 1, setup=tag)),
+                f'should match {tag!r}',
+            )
+
+    def test_matching_does_not_overreach(self):
+        strategy = strategies_mod.parse_strategy(self._write())
+        self.assertFalse(strategies_mod.matches(strategy, make_trade('t1', 1, setup='breakout')))
+
+    def test_an_empty_setup_tag_matches_nothing(self):
+        strategy = strategies_mod.parse_strategy(self._write())
+        self.assertFalse(strategies_mod.matches(strategy, make_trade('t1', 1, setup='')))
+
+    def test_evaluation_attaches_the_right_trades(self):
+        strategy = strategies_mod.parse_strategy(self._write())
+        trades = [
+            make_trade('t1', 2.0, setup='sweep-reversal'),
+            make_trade('t2', -1.0, setup='liq-grab'),
+            make_trade('t3', 5.0, setup='something-else'),
+        ]
+        verdict = strategies_mod.evaluate(strategy, trades)
+        self.assertEqual(verdict['trades'], 2)
+        self.assertAlmostEqual(verdict['total_r'], 1.0, places=3)
+        self.assertNotIn('t3', verdict['trade_ids'])
+
+    def test_orphan_setup_tags_are_reported(self):
+        self._write()
+        docs = strategies_mod.load_strategies()
+        trades = [make_trade('t1', 1.0, setup='undocumented-thing')]
+        self.assertEqual(strategies_mod.unmatched_setups(docs, trades), {'undocumented-thing': 1})
+
+    def test_scaffold_writes_a_parseable_document(self):
+        path = strategies_mod.scaffold('My New Idea')
+        self.assertTrue(path.exists())
+        strategy = strategies_mod.parse_strategy(path)
+        self.assertEqual(strategy.name, 'my-new-idea')
+        self.assertIn('entry', strategy.sections)
+
+    def test_scaffold_refuses_to_overwrite(self):
+        strategies_mod.scaffold('dup')
+        with self.assertRaises(FileExistsError):
+            strategies_mod.scaffold('dup')
+
+    def test_index_is_written(self):
+        self._write()
+        strategies_mod.build_index([make_trade('t1', 1.0, setup='sweep-reversal')])
+        index = read_json(config.PATHS.strategy_index)
+        self.assertEqual(index['count'], 1)
+        self.assertEqual(index['strategies'][0]['verdict']['trades'], 1)
+
+
+# ---------------------------------------------------------------------------
+# retrieval
+# ---------------------------------------------------------------------------
+
+
+class TestRetrieval(unittest.TestCase):
+    def _index(self) -> retrieval.Index:
+        index = retrieval.Index()
+        index.add('a', 'XAUUSD rejected 4418 three times and failed on the fourth')
+        index.add('b', 'BTCUSD momentum breaks down when ADX falls below twenty')
+        index.add('c', 'Never move a stop away from entry, only towards it')
+        return index
+
+    def test_finds_the_right_document(self):
+        hits = self._index().search('XAUUSD 4418 rejection')
+        self.assertEqual(hits[0].id, 'a')
+
+    def test_an_unrelated_query_returns_nothing(self):
+        self.assertEqual(self._index().search('helicopter maintenance'), [])
+
+    def test_stopwords_do_not_drive_ranking(self):
+        self.assertEqual(retrieval.tokenize('the trade is on the chart'), [])
+
+    def test_boost_can_lift_a_document(self):
+        index = self._index()
+        plain = index.search('stop entry')
+        boosted = index.search('stop entry', boost={'c': 10.0})
+        self.assertEqual(boosted[0].id, 'c')
+        self.assertGreater(boosted[0].score, plain[0].score)
+
+    def test_empty_index_is_safe(self):
+        self.assertEqual(retrieval.Index().search('anything'), [])
+
+    def test_idf_never_goes_negative(self):
+        index = retrieval.Index()
+        for i in range(10):
+            index.add(str(i), 'sweep reversal gold')
+        self.assertGreaterEqual(index._idf('sweep'), 0.0)
+
+
+# ---------------------------------------------------------------------------
+# brief
+# ---------------------------------------------------------------------------
+
+
+class TestBrief(TempRoot):
+    def test_says_so_plainly_when_it_knows_nothing(self):
+        text = brief_mod.render('XAUUSD', '15')
+        self.assertIn('Nothing yet', text)
+
+    def test_includes_an_active_rule(self):
+        trades = [
+            make_trade(f'b{i}', -1.0, mfe=2.0, exit_reason='stop', mae=-1.0) for i in range(10)
+        ] + [make_trade(f'g{i}', 1.5) for i in range(10)]
+
+        self.write_account([self._as_row(t) for t in trades])
+        reflect.run_cycle(seed=1)
+
+        text = brief_mod.render('XAUUSD', '15')
+        self.assertIn('WHAT THE RECORD HAS TAUGHT YOU', text)
+        self.assertIn('trades,', text)
+
+    def test_respects_the_character_budget(self):
+        trades = [
+            make_trade(f'b{i}', -1.0, mfe=2.0, exit_reason='stop', mae=-1.0) for i in range(10)
+        ] + [make_trade(f'g{i}', 1.5) for i in range(10)]
+        self.write_account([self._as_row(t) for t in trades])
+        reflect.run_cycle(seed=1)
+
+        built = brief_mod.build('XAUUSD', '15', budget=400)
+        self.assertLessEqual(built['characters'], 600)
+
+    def test_prefixed_symbols_match_the_journal(self):
+        self.write_account([self._as_row(make_trade('t1', 1.0, symbol='BTCUSD'))])
+        built = brief_mod.build('CRYPTO:BTCUSD', '15')
+        self.assertEqual(built['symbol'], 'BTCUSD')
+
+    def test_a_rule_about_another_symbol_is_left_out(self):
+        from .models import Rule
+
+        rules_mod.save_rulebook([
+            Rule(id='r_x', code='c', scope='symbol', scope_value='BTCUSD',
+                 text='BTC only rule', state='active', effect_r=1.0, p_value=0.01, sample=10),
+            Rule(id='r_y', code='c', scope='global', scope_value='',
+                 text='Everywhere rule', state='active', effect_r=1.0, p_value=0.01, sample=10),
+        ])
+        text = brief_mod.render('XAUUSD', '15')
+        self.assertNotIn('BTC only rule', text)
+        self.assertIn('Everywhere rule', text)
+
+    def test_the_same_lesson_is_not_printed_twice(self):
+        from .models import Rule
+
+        # Same finding, same trades, two scopes. Only the stronger should show.
+        shared = [f't{i}' for i in range(10)]
+        rules_mod.save_rulebook([
+            Rule(id='r_narrow', code='gave_back_winner', scope='symbol', scope_value='XAUUSD',
+                 text='NARROW version', state='active', effect_r=3.0, p_value=0.001,
+                 sample=10, evidence=shared),
+            Rule(id='r_broad', code='gave_back_winner', scope='global', scope_value='',
+                 text='BROAD version', state='active', effect_r=1.5, p_value=0.001,
+                 sample=10, evidence=shared),
+        ])
+        text = brief_mod.render('XAUUSD', '15')
+        self.assertIn('NARROW version', text)
+        self.assertNotIn('BROAD version', text)
+
+    def test_a_different_lesson_on_the_same_trades_is_kept(self):
+        """Two faults can share a trade and still need two different fixes."""
+        from .models import Rule
+
+        shared = [f't{i}' for i in range(10)]
+        rules_mod.save_rulebook([
+            Rule(id='r_a', code='gave_back_winner', scope='global', scope_value='',
+                 text='MANAGEMENT fix', state='active', effect_r=3.0, p_value=0.001,
+                 sample=10, evidence=shared),
+            Rule(id='r_b', code='stop_too_tight', scope='global', scope_value='',
+                 text='STOP PLACEMENT fix', state='active', effect_r=2.0, p_value=0.001,
+                 sample=10, evidence=shared),
+        ])
+        text = brief_mod.render('XAUUSD', '15')
+        self.assertIn('MANAGEMENT fix', text)
+        self.assertIn('STOP PLACEMENT fix', text)
+
+    def test_losing_rules_of_different_scopes_are_one_family(self):
+        self.assertEqual(rules_mod.family('losing_symbol'), rules_mod.family('losing_direction'))
+        self.assertNotEqual(rules_mod.family('losing_setup'), rules_mod.family('poor_rr'))
+
+    def test_candidates_are_never_shown(self):
+        from .models import Rule
+
+        rules_mod.save_rulebook([
+            Rule(id='r_c', code='c', scope='global', scope_value='',
+                 text='Untested claim', state='candidate', effect_r=9.0, p_value=0.5, sample=3),
+        ])
+        self.assertNotIn('Untested claim', brief_mod.render('XAUUSD', '15'))
+
+    @staticmethod
+    def _as_row(trade: Trade) -> dict:
+        data = trade.to_dict()
+        data['datetime_utc'] = data.pop('opened_at')
+        data['closed_utc'] = data.pop('closed_at')
+        return data
+
+
+# ---------------------------------------------------------------------------
+# the whole cycle
+# ---------------------------------------------------------------------------
+
+
+class TestCycle(TempRoot):
+    def test_an_empty_account_produces_an_honest_report(self):
+        report = reflect.run_cycle(seed=1)
+        self.assertEqual(report['trades'], 0)
+        self.assertFalse(report['ready'])
+        self.assertIn('Not enough closed trades', reflect.format_report(report))
+
+    def test_a_full_cycle_writes_everything(self):
+        trades = [
+            make_trade(f'b{i}', -1.0, mfe=2.0, exit_reason='stop', mae=-1.0) for i in range(10)
+        ] + [make_trade(f'g{i}', 1.5) for i in range(10)]
+        self.write_account([TestBrief._as_row(t) for t in trades])
+
+        report = reflect.run_cycle(seed=1)
+
+        self.assertEqual(report['trades'], 20)
+        self.assertTrue(report['ready'])
+        self.assertGreater(report['rules']['active'], 0)
+        self.assertTrue(config.PATHS.rulebook.exists())
+        self.assertTrue(config.PATHS.mistakes.exists())
+        self.assertTrue(config.PATHS.cycles.exists())
+
+    def test_the_cycle_is_idempotent(self):
+        trades = [
+            make_trade(f'b{i}', -1.0, mfe=2.0, exit_reason='stop', mae=-1.0) for i in range(10)
+        ] + [make_trade(f'g{i}', 1.5) for i in range(10)]
+        self.write_account([TestBrief._as_row(t) for t in trades])
+
+        first = reflect.run_cycle(seed=1)
+        second = reflect.run_cycle(seed=1)
+
+        self.assertEqual(first['rules']['active'], second['rules']['active'])
+        self.assertEqual(second['changes']['proposed'], [])
+        self.assertEqual(second['changes']['retired'], [])
+
+    def test_the_account_file_is_never_written_to(self):
+        """The trading record is read-only to this package. Nothing may touch it."""
+        trades = [make_trade(f't{i}', 1.0) for i in range(10)]
+        self.write_account([TestBrief._as_row(t) for t in trades])
+
+        before = config.PATHS.account.read_bytes()
+        reflect.run_cycle(seed=1)
+        reflect.run_cycle(seed=1)
+        self.assertEqual(before, config.PATHS.account.read_bytes())
+
+    def test_the_report_renders(self):
+        trades = [make_trade(f't{i}', 1.0, target=None) for i in range(10)]
+        self.write_account([TestBrief._as_row(t) for t in trades])
+        text = reflect.format_report(reflect.run_cycle(seed=1))
+        self.assertIn('Learning cycle', text)
+        self.assertIn('Rule book', text)
+
+
+# ---------------------------------------------------------------------------
+# the CLI
+# ---------------------------------------------------------------------------
+
+
+class TestCli(TempRoot):
+    def _run(self, argv: list[str]) -> int:
+        import io
+        import contextlib
+
+        from .cli import main
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(argv)
+        self.last_output = buffer.getvalue()
+        return code
+
+    def test_every_command_exits_clean_on_an_empty_account(self):
+        for argv in (
+            ['reflect'], ['brief', 'XAUUSD', '15'], ['rules'], ['rules', '--all'],
+            ['mistakes'], ['record'], ['strategies'],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(self._run(argv), 0)
+
+    def test_json_output_parses(self):
+        self.assertEqual(self._run(['--json', 'reflect']), 0)
+        self.assertIn('trades', json.loads(self.last_output))
+
+    def test_new_scaffolds_then_refuses_to_clobber(self):
+        self.assertEqual(self._run(['new', 'my idea']), 0)
+        self.assertEqual(self._run(['new', 'my idea']), 1)
+
+    def test_no_command_prints_help(self):
+        self.assertEqual(self._run([]), 0)
+        self.assertIn('usage', self.last_output.lower())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
