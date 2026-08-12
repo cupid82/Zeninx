@@ -1,5 +1,7 @@
 # TradingView Charts + local Qwen — localhost
 
+The upgraded version of the zenin and zenin 2 projects.
+
 Dark-theme page split vertically down the middle: live TradingView chart with a watchlist on the
 left, your locally-running Qwen model on the right. Drag the divider to resize.
 
@@ -10,6 +12,8 @@ npm start
 ```
 
 Then open <http://localhost:3000>. No dependencies to install — `server.js` is plain Node.
+
+For the packaged Windows application, see [`desktop/`](desktop/README.md).
 
 Ollama must be running for the right pane to work (it already was when this was set up, at
 `127.0.0.1:11434`). Check with `ollama list`.
