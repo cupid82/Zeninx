@@ -34,6 +34,14 @@
           </select>
         </div>
 
+        <!-- The hosted TradingView widget cannot be drawn on from this page.
+             "Trades" swaps in a chart we render ourselves so entry, stop and
+             target lines can sit on the candles. -->
+        <div class="tb-group" id="chart-mode" title="Which chart to show">
+          <button type="button" data-chart="tv">TradingView</button>
+          <button type="button" data-chart="trades" title="Our own candles, with the live entry / stop / target lines on them">Trades</button>
+        </div>
+
         <div class="tb-group" id="tools">
           <button type="button" data-tool="draw" title="Show TradingView's drawing palette">✎ Draw</button>
           <button type="button" data-tool="support" title="Mark a support level for Qwen">+ Support</button>
@@ -45,16 +53,25 @@
       </div>
 
       <div class="auto-body">
-        <div id="tv_chart"></div>
+        <div id="chart-stack">
+          <div id="tv_chart"></div>
+          <div id="trade_chart" hidden></div>
+          <div id="trade-legend" hidden></div>
+        </div>
 
         <div id="auto-divider" role="separator" aria-orientation="vertical"></div>
 
         <aside class="panel">
           <header class="panel-head">
             <button type="button" id="autotrade" title="Wake Qwen and start the loop">Autotrade ▶</button>
-            <select id="every" title="How often Qwen looks at the chart">
+            <!-- Measured from the START of a cycle, so "every 2m" with a 60s
+                 sweep means a 60s wait, not 2 minutes of extra idling. -->
+            <select id="every" title="How long to wait between cycles, timed from the start of one">
+              <option value="0">back to back</option>
+              <option value="30">every 30s</option>
               <option value="60">every 1m</option>
-              <option value="300" selected>every 5m</option>
+              <option value="120">every 2m</option>
+              <option value="300">every 5m</option>
               <option value="900">every 15m</option>
               <option value="1800">every 30m</option>
             </select>
@@ -73,9 +90,10 @@
           <details class="watching" id="watching">
             <summary id="watching-summary"></summary>
             <p class="hint">
-              One chart per run, then the next in the rotation — a 4B model takes 40–90s per chart.
-              Positions on every symbol are checked for stops and fills on <em>every</em> run,
-              whether or not it is that symbol's turn.
+              Every symbol here is analysed once per cycle, one after another, and each result
+              lands in the feed as it finishes. A 4B model takes roughly 30–45s per chart, so
+              pick the number you are willing to wait for. Positions on every symbol are checked
+              for stops and fills on <em>every</em> run, whether or not it is that symbol's turn.
             </p>
             <div class="watch-chips" id="watch-chips"></div>
             <div class="watch-actions">
@@ -150,6 +168,7 @@
 
   <script src="https://s3.tradingview.com/tv.js"></script>
   <script src="modes.js"></script>
+  <script src="tradechart.js"></script>
   <script src="auto.js"></script>
 </body>
 </html>

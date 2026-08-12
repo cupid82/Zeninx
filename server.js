@@ -24,6 +24,9 @@ const ROOT = __dirname;
 /** Preferred model; falls back to any installed qwen, then to the first model. */
 const PREFERRED_MODEL = process.env.QWEN_MODEL || 'qwen3:4b';
 
+/** How long Ollama holds the model in memory between Autotrade cycles. */
+const KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -163,8 +166,14 @@ async function handleChat(req, res) {
  * Auto mode wants a whole JSON object, not tokens — there is nothing to render
  * progressively and a half-received object cannot be parsed. `format: 'json'`
  * constrains the reply so it comes back parseable instead of wrapped in prose.
+ *
+ * `keep_alive` is the single cheapest speed win in the loop: without it Ollama
+ * evicts the model between cycles and pays ~7s reloading it on the next one.
  */
-async function ollamaChat(messages, { think = true, format, temperature, num_ctx } = {}) {
+async function ollamaChat(
+  messages,
+  { think = true, format, temperature, num_ctx, num_predict } = {},
+) {
   const res = await fetch(`${OLLAMA}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -173,10 +182,12 @@ async function ollamaChat(messages, { think = true, format, temperature, num_ctx
       messages,
       stream: false,
       think,
+      keep_alive: KEEP_ALIVE,
       ...(format ? { format } : {}),
       options: {
         ...(Number.isFinite(temperature) ? { temperature } : {}),
         ...(Number.isFinite(num_ctx) ? { num_ctx } : {}),
+        ...(Number.isFinite(num_predict) ? { num_predict } : {}),
       },
     }),
   });
@@ -472,6 +483,30 @@ const server = http.createServer(async (req, res) => {
         listParam(url, 'indicators'),
       );
       sendJson(res, 200, { ...analysis, text: market.formatAnalysis(analysis) });
+      return;
+    }
+
+    // GET /api/candles?symbol=…&interval=15 — raw OHLC for the trade chart.
+    //
+    // The TradingView widget is a cross-origin iframe and cannot be drawn on,
+    // so the trade chart renders its own candles and puts the entry, stop and
+    // target lines on top of them. Same candles the model reads, same cache.
+    if (urlPath === '/api/candles') {
+      const symbol = url.searchParams.get('symbol');
+      if (!symbol) {
+        sendJson(res, 400, { error: 'pass ?symbol=' });
+        return;
+      }
+
+      const data = await market.getCandles(symbol, url.searchParams.get('interval') || '15');
+      sendJson(res, 200, {
+        symbol: data.symbol,
+        name: data.name,
+        interval: data.interval,
+        source: data.source,
+        proxy: data.proxy,
+        candles: data.candles,
+      });
       return;
     }
 

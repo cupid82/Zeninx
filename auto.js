@@ -61,8 +61,13 @@ const state = {
   style: '1',
   indicators: ['ema', 'rsi'],
   drawings: true,
-  /** Which symbols Autotrade rotates through. */
+  /** Which symbols Autotrade analyses each cycle. */
   watch: ['OANDA:XAUUSD'],
+  /** 'tv' — the hosted widget. 'trades' — our candles, with the trade lines. */
+  chart: 'trades',
+  /** Seconds between cycles, 0 for back to back. */
+  every: 300,
+  think: false,
   ...readSaved(),
 };
 
@@ -95,10 +100,77 @@ const focusEl = el('focus');
 /* ---------------- chart ---------------- */
 
 /**
+ * Show whichever chart is selected. Only one is ever built at a time — the
+ * TradingView widget is an iframe with a live socket behind it, and leaving one
+ * running underneath the trade chart would keep paying for a chart nobody can
+ * see.
+ */
+function renderChart() {
+  const tv = el('tv_chart');
+  const trade = el('trade_chart');
+  const legend = el('trade-legend');
+
+  for (const b of el('chart-mode').querySelectorAll('button')) {
+    b.classList.toggle('on', b.dataset.chart === state.chart);
+  }
+
+  if (state.chart === 'trades') {
+    tv.hidden = true;
+    tv.innerHTML = '';
+    trade.hidden = false;
+    legend.hidden = false;
+    renderTradeChart();
+    return;
+  }
+
+  TradeChart.destroy();
+  trade.hidden = true;
+  trade.innerHTML = '';
+  legend.hidden = true;
+  tv.hidden = false;
+  renderTradingView();
+}
+
+/** Draw our own candles, then hang the account's live trade levels on them. */
+async function renderTradeChart() {
+  const legend = el('trade-legend');
+  legend.innerHTML = '<span class="k-none">loading candles…</span>';
+
+  try {
+    const data = await TradeChart.show(el('trade_chart'), state.symbol, state.interval);
+    legend.dataset.source = data.source;
+    // The lines come from the account, which loadPaper already has in hand.
+    loadPaper();
+  } catch (err) {
+    legend.innerHTML = `<span class="k-none">⚠ ${escapeHtml(err.message)}</span>`;
+  }
+}
+
+/** Say what is on the chart, in the colours it is drawn in. */
+function paintLegend(drawn) {
+  const legend = el('trade-legend');
+  if (legend.hidden || !drawn) return;
+
+  const sym = state.symbol.split(':').pop();
+
+  legend.innerHTML = drawn.positions || drawn.orders
+    ? [
+        `<b>${sym}</b>`,
+        drawn.positions ? '<span class="key k-entry">entry</span>' : '',
+        drawn.positions ? '<span class="key k-stop">stop</span>' : '',
+        drawn.positions ? '<span class="key k-target">target</span>' : '',
+        drawn.orders ? `<span class="key resting k-resting">${drawn.orders} resting</span>` : '',
+      ]
+        .filter(Boolean)
+        .join('')
+    : `<b>${sym}</b><span class="k-none">no trade on this symbol — lines appear the moment Qwen opens one</span>`;
+}
+
+/**
  * The hosted widget takes its studies at construction time and exposes no way
  * to add one afterwards, so every toolbar change tears it down and rebuilds.
  */
-function renderChart() {
+function renderTradingView() {
   const container = el('tv_chart');
   container.innerHTML = '';
 
@@ -163,6 +235,13 @@ function buildToolbar() {
   ).join('');
 
   styleEl.value = state.style;
+
+  // The cycle controls live outside `state`'s toolbar section but are just as
+  // much a preference — without this they silently reset to the markup default
+  // on every reload, and a chosen interval never survives a refresh.
+  el('every').value = String(state.every);
+  el('think').checked = Boolean(state.think);
+
   paintToolbar();
 }
 
@@ -213,6 +292,11 @@ function update(changes) {
 
 symbolEl.addEventListener('change', () => update({ symbol: symbolEl.value }));
 styleEl.addEventListener('change', () => update({ style: styleEl.value }));
+
+el('chart-mode').addEventListener('click', (e) => {
+  const which = e.target.dataset.chart;
+  if (which && which !== state.chart) update({ chart: which });
+});
 
 intervalsEl.addEventListener('click', (e) => {
   const code = e.target.dataset.interval;
@@ -387,12 +471,29 @@ async function pushConfig() {
   }
 }
 
-el('every').addEventListener('change', pushConfig);
-el('think').addEventListener('change', pushConfig);
+el('every').addEventListener('change', () => {
+  state.every = Number(el('every').value);
+  persist();
+  pushConfig();
+});
+
+el('think').addEventListener('change', () => {
+  state.think = el('think').checked;
+  persist();
+  pushConfig();
+});
 
 /* ---------------- polling ---------------- */
 
 const countdown = (iso) => Math.max(0, Math.round((new Date(iso) - Date.now()) / 1000));
+
+/** "45s", "2m 55s", "15m" — a raw 209s is a number you have to do sums on. */
+function clockish(totalSeconds) {
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
 
 function applyStatus(status) {
   spectator = Boolean(status.armed && status.ownerId && status.ownerId !== clientId);
@@ -419,20 +520,35 @@ function applyStatus(status) {
   const where = spectator ? ' · armed in another tab' : '';
   const now = status.currentSymbol?.split(':').pop();
 
-  // Whose turn it is, shown next to the rotation summary.
+  // How far through the cycle it is — every watched symbol gets analysed each
+  // time round, so "2/4" is the useful thing to show, not just a symbol name.
+  const sweep = status.sweep;
+  const progress = sweep ? ` (${sweep.index + 1}/${sweep.total})` : '';
+
   const upNext = el('up-next');
   if (upNext) {
     upNext.textContent = status.armed && now
-      ? status.running ? `· reading ${now}` : `· ${now} next`
+      ? status.running ? `· reading ${now}${progress}` : `· next cycle starts on ${now}`
       : '';
   }
 
   if (!status.armed) {
     setStatus(status.running ? 'finishing last run…' : 'asleep', status.running ? 'busy' : 'asleep');
   } else if (status.running) {
-    setStatus(`reading ${now || 'chart'}…${where}`, 'busy');
+    setStatus(`reading ${now || 'chart'}${progress}…${where}`, 'busy');
   } else if (status.nextRunAt) {
-    setStatus(`awake · ${now || ''} in ${countdown(status.nextRunAt)}s${where}`, 'idle');
+    const count = (status.rotation || []).length;
+    const charts = count > 1 ? `${count} charts` : 'next cycle';
+    const wait = countdown(status.nextRunAt);
+
+    // Back to back has no wait worth counting down — saying "in 4s" over and
+    // over reads like something is stuck.
+    setStatus(
+      status.config?.everyMs === 0
+        ? `awake · ${charts}, back to back${where}`
+        : `awake · ${charts}, next in ${clockish(wait)}${where}`,
+      'idle',
+    );
   } else {
     setStatus(`awake${where}`, 'idle');
   }
@@ -457,6 +573,12 @@ setInterval(poll, 2000);
 setInterval(() => {
   if (!document.hidden) loadPaper();
 }, 5000);
+
+// New candles, on the server's own cache interval — anything faster is served
+// from that cache and just burns a request.
+setInterval(() => {
+  if (!document.hidden && TradeChart.live) TradeChart.refresh().catch(() => {});
+}, 20_000);
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) loadPaper();
@@ -664,13 +786,29 @@ async function loadPaper() {
   // Live numbers first — the feed tickers are what the eye goes to.
   paintTickers(account);
 
+  // Then the same trade, as lines on the chart. Runs on every account refresh,
+  // so a stop the model moves mid-trade slides on screen within a few seconds.
+  if (TradeChart.live) paintLegend(TradeChart.levels(account));
+
   const m = account.metrics;
   const pnl = account.equity - m.startingBalance;
+
+  // Equity is balance + unrealised. With nothing open the two are the same, and
+  // the figure genuinely cannot move — saying so beats looking broken.
+  const idle = !account.positions.length && !account.orders.length && !m.trades;
 
   el('account').innerHTML = `
     <div class="acct-main">
       <span class="equity">${money(account.equity)}</span>
       <span class="pnl" data-dir="${pnl >= 0 ? 'up' : 'down'}">${pnl >= 0 ? '+' : ''}${money(pnl)} (${m.returnPct}%)</span>
+      ${
+        account.positions.length
+          ? `<span class="float" data-dir="${account.unrealised >= 0 ? 'up' : 'down'}"
+                   title="Unrealised — moves with price while a position is open">
+               ${account.unrealised >= 0 ? '+' : ''}${money(account.unrealised)} open
+             </span>`
+          : ''
+      }
     </div>
     <div class="acct-stats">
       <span title="Expectancy — mean R-multiple. The number that decides everything.">E ${m.expectancyR === null ? '—' : rval(m.expectancyR)}</span>
@@ -678,7 +816,14 @@ async function loadPaper() {
       ${m.winRate !== null ? `<span title="Win rate — on its own this tells you nothing">${m.winRate}% W</span>` : ''}
       ${m.adherence !== null ? `<span title="Rule adherence. Below 90% and the expectancy means nothing." data-warn="${m.adherence < 90}">${m.adherence}% rules</span>` : ''}
       ${account.positions.length ? `<span title="Risk currently at work">${account.positions.length} open · ${money(account.openRisk)} at risk</span>` : ''}
-    </div>`;
+      ${account.orders.length ? `<span title="Orders waiting to fill">${account.orders.length} resting</span>` : ''}
+    </div>
+    ${
+      idle
+        ? '<p class="acct-idle">Balance moves when a trade closes. Nothing has been opened yet — ' +
+          'most runs are meant to pass, so this can sit still for a while.</p>'
+        : ''
+    }`;
 
   // Resting orders sit above open positions — they are the next thing to happen.
   el('order-list').innerHTML = account.orders.length
@@ -880,7 +1025,7 @@ document.querySelector('.tabs').addEventListener('click', (e) => {
 
 (function initDivider() {
   const divider = el('auto-divider');
-  const chart = el('tv_chart');
+  const chart = el('chart-stack');
   let dragging = false;
 
   divider.addEventListener('mousedown', (e) => {

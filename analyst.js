@@ -79,9 +79,16 @@ When a trade closes, that is the moment to write down what it taught you.
 You may ask for one textbook section per run with "look_up". It arrives on the next run. Use it when you are unsure of a definition or a formula.
 
 REPLY FORMAT
-Reply with one JSON object and nothing else:
+Reply with one JSON object and nothing else.
+
+BE BRIEF. Every word you write costs the loop time, and the next chart is waiting behind this one.
+- "summary" is at most 2 short sentences. Quote the numbers that decided it; drop the rest.
+- OMIT every key you are not using. Do not pad the object with nulls, empty arrays or "none" strings.
+  Not trading is just {"trade": {"action": "none"}} — nothing else inside it.
+  Nothing to draw, remember, cancel, erase, resolve or look up means those keys do not appear at all.
+
 {
-  "summary": "2-3 sentences: what the chart is doing, what changed, what you did about it",
+  "summary": "at most 2 sentences: what changed, and what you did about it",
   "bias": "long" | "short" | "neutral",
   "confidence": 0.0-1.0,
   "trade": {
@@ -411,12 +418,26 @@ async function run(
     .filter((line) => line !== '')
     .join('\n');
 
+  // num_ctx is a throughput decision, not just a limit. The KV cache is
+  // allocated up front, and on a small card it competes with the weights for
+  // VRAM — measured on this box, 16384 ran generation at 5.1 tok/s against
+  // 7.1 tok/s at 8192, for a prompt that measures ~4.4k tokens. 8192 leaves
+  // real headroom above the prompt without pushing another slice of the model
+  // onto the CPU. Thinking needs the extra room and pays for it.
   const { content, thinking } = await chat(
     [
       { role: 'system', content: SYSTEM },
       { role: 'user', content: context },
     ],
-    { think, format: 'json', temperature: 0.35, num_ctx: 16384 },
+    {
+      think,
+      format: 'json',
+      temperature: 0.35,
+      num_ctx: think ? 16384 : 8192,
+      // A rambling reply is the loop's worst case: at ~7 tok/s every 100 tokens
+      // is 14 seconds. Enough for a full trade object, not enough to stall.
+      num_predict: think ? 2048 : 600,
+    },
   );
 
   const reply = parseReply(content);

@@ -19,8 +19,14 @@
 
 const analyst = require('./analyst');
 
-/** Below this the model would still be answering the previous run. */
-const MIN_EVERY_MS = 30_000;
+/**
+ * The shortest breather between cycles.
+ *
+ * Runs cannot stack — the next cycle is scheduled only once the last has
+ * finished — so this is not a safety limit, just enough of a gap that a
+ * back-to-back setting still lets the page poll and the user press stop.
+ */
+const MIN_GAP_MS = 5_000;
 const MAX_RUNS_KEPT = 60;
 
 /** Injected by server.js so this module does not need to know about Ollama. */
@@ -38,17 +44,21 @@ const state = {
   runs: [],
   seq: 0,
   /**
-   * Carried between runs. `outcomes` is what happened to the last run's
-   * actions — including every refusal and its reason — and it is the single
-   * most direct teaching signal the model gets. `lookup` is the textbook
-   * section it asked for, delivered on the following run.
+   * Carried between cycles, keyed by symbol. `outcomes` is what happened to
+   * that symbol's last run — including every refusal and its reason — and it is
+   * the single most direct teaching signal the model gets. `lookup` is the
+   * textbook section it asked for, delivered on its next turn.
+   *
+   * Keyed rather than global because a sweep analyses several symbols in a row:
+   * handing BTC's refusals to XAU as "last run's results" would teach the model
+   * about a chart it never saw.
    */
-  lastOutcomes: [],
-  pendingLookup: null,
+  lastOutcomes: {},
+  pendingLookup: {},
   /** Which browser tab armed this session; only it may retune. */
   ownerId: null,
-  /** Position in the symbol rotation. */
-  cursor: 0,
+  /** Progress through the cycle in flight: { index, total, symbol }. */
+  sweep: null,
 };
 
 let timer = null;
@@ -60,10 +70,7 @@ function configure(chatFn) {
 function normaliseConfig(raw = {}, previous = {}) {
   const everyMs = Number(raw.everySeconds) * 1000;
 
-  // The rotation. One symbol is analysed per run, then the next — a 4B model
-  // takes 40-90s per chart, so analysing a whole watchlist every cycle would
-  // put minutes between a symbol and the next look at it. Round-robin keeps
-  // each individual look fast and gives every symbol a regular turn.
+  // Every symbol here is analysed once per cycle, in this order.
   const symbols = Array.isArray(raw.symbols) && raw.symbols.length
     ? [...new Set(raw.symbols.filter(Boolean))].slice(0, 12)
     : previous.symbols || (raw.symbol ? [raw.symbol] : []);
@@ -74,9 +81,11 @@ function normaliseConfig(raw = {}, previous = {}) {
     interval: raw.interval || previous.interval || '15',
     indicators: Array.isArray(raw.indicators) ? raw.indicators : previous.indicators || [],
     think: raw.think === undefined ? previous.think ?? false : Boolean(raw.think),
-    everyMs: Number.isFinite(everyMs) && everyMs > 0
-      ? Math.max(MIN_EVERY_MS, everyMs)
-      : previous.everyMs || 300_000,
+    // Zero is a real choice — "back to back", which the loop turns into the
+    // minimum breather below. Only an unparseable value falls back.
+    everyMs: Number.isFinite(everyMs) && everyMs >= 0
+      ? everyMs
+      : previous.everyMs ?? 300_000,
     // Cleared after the run that consumes it — a focus note is for one run.
     note: raw.note !== undefined ? raw.note : previous.note,
   };
@@ -98,39 +107,35 @@ function schedule(delayMs) {
   timer = setTimeout(tick, delayMs);
 }
 
-/** One pass of the loop. The only path to the model in this codebase. */
-async function tick() {
-  if (!state.armed || state.running) return;
+/** Every symbol currently being traded, in sweep order. */
+function rotation(config = state.config) {
+  return config?.symbols?.length ? config.symbols : [config?.symbol].filter(Boolean);
+}
 
-  state.running = true;
+/**
+ * One symbol, start to finish. Records its own result — including its own
+ * failure — so one broken feed cannot take down the rest of the sweep.
+ */
+async function runOne(symbol, note) {
   const startedAt = Date.now();
+  state.lastSymbol = symbol;
 
   try {
-    const { note, symbols, ...rest } = state.config;
-
-    // Whose turn it is. Advancing before the run rather than after means a run
-    // that throws does not pin the rotation on the symbol that broke.
-    const list = symbols?.length ? symbols : [state.config.symbol];
-    const symbol = list[state.cursor % list.length];
-    state.cursor = (state.cursor + 1) % list.length;
-    state.lastSymbol = symbol;
+    const { note: _ignored, symbols: _list, ...rest } = state.config;
 
     const result = await analyst.run(
       {
         ...rest,
         symbol,
         note,
-        previousOutcome: state.lastOutcomes,
-        pendingLookup: state.pendingLookup,
+        previousOutcome: state.lastOutcomes[symbol] || [],
+        pendingLookup: state.pendingLookup[symbol] || null,
       },
       chat,
     );
 
-    // A focus note applies to the run that consumed it, not to every run after.
-    if (note) state.config.note = undefined;
-
-    state.lastOutcomes = result.outcomes;
-    state.pendingLookup = result.lookupNext;
+    state.lastOutcomes[symbol] = result.outcomes;
+    state.pendingLookup[symbol] = result.lookupNext;
     state.lastError = null;
     record({ ok: true, ...result });
   } catch (err) {
@@ -139,16 +144,49 @@ async function tick() {
       ok: false,
       at: new Date().toISOString(),
       tookMs: Date.now() - startedAt,
-      symbol: state.lastSymbol || state.config?.symbol,
+      symbol,
       interval: state.config?.interval,
       error: err.message,
     });
+  }
+}
+
+/**
+ * One cycle: every symbol being traded, one after another.
+ *
+ * Sequential rather than concurrent because Ollama shares a single compute pool
+ * — two requests in flight against a 4B model measured 7.3 tok/s aggregate
+ * against 7.1 tok/s for one, so parallelism buys nothing and doubles the KV
+ * cache. What makes the sweep feel fast is that each symbol is recorded the
+ * moment it finishes, so the feed fills in chart by chart instead of going
+ * quiet for the length of the whole cycle.
+ */
+async function tick() {
+  if (!state.armed || state.running) return;
+
+  state.running = true;
+  const startedAt = Date.now();
+  // The focus note belongs to this cycle, and to every symbol in it.
+  const note = state.config.note;
+
+  try {
+    const list = rotation();
+
+    for (let i = 0; i < list.length; i += 1) {
+      // Disarming mid-sweep lets the symbol in flight finish, then stops.
+      if (!state.armed) break;
+      state.sweep = { index: i, total: list.length, symbol: list[i] };
+      await runOne(list[i], note);
+    }
   } finally {
+    if (note) state.config.note = undefined;
+    state.sweep = null;
     state.running = false;
-    // A run that overran its own interval goes again after a short breather
-    // rather than immediately.
+    // The interval is measured from the start of a cycle, so a sweep that took
+    // 60s of a 2-minute setting waits 60s, not another two minutes. A cycle
+    // that overran its own interval goes again after the minimum breather.
     const elapsed = Date.now() - startedAt;
-    schedule(Math.max(5_000, state.config.everyMs - elapsed));
+    schedule(Math.max(MIN_GAP_MS, state.config.everyMs - elapsed));
   }
 }
 
@@ -166,10 +204,9 @@ function start(raw) {
   state.startedAt = new Date().toISOString();
   state.stoppedAt = null;
   state.lastError = null;
-  state.lastOutcomes = [];
-  state.pendingLookup = null;
-  // Start the rotation at the top, so "up next" is predictable after arming.
-  state.cursor = 0;
+  state.lastOutcomes = {};
+  state.pendingLookup = {};
+  state.sweep = null;
 
   schedule(0);
   return status();
@@ -210,15 +247,17 @@ function update(raw) {
 
 /** @param {number} since only return runs newer than this seq */
 function status(since = 0) {
-  const list = state.config?.symbols?.length ? state.config.symbols : [state.config?.symbol].filter(Boolean);
+  const list = rotation();
 
   return {
     armed: state.armed,
     running: state.running,
     ownerId: state.ownerId || null,
     config: state.config,
-    /** The symbol being analysed right now, or the one due next. */
-    currentSymbol: state.running ? state.lastSymbol : list[state.cursor % (list.length || 1)] || null,
+    /** The symbol being analysed right now, or the one the next cycle opens on. */
+    currentSymbol: state.running ? state.sweep?.symbol || state.lastSymbol : list[0] || null,
+    /** Where the cycle in flight has got to, for the progress line. */
+    sweep: state.sweep,
     rotation: list,
     startedAt: state.startedAt,
     stoppedAt: state.stoppedAt,
@@ -229,4 +268,4 @@ function status(since = 0) {
   };
 }
 
-module.exports = { configure, start, stop, update, status, MIN_EVERY_MS };
+module.exports = { configure, start, stop, update, status, MIN_GAP_MS };

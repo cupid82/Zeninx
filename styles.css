@@ -349,11 +349,63 @@ body.dragging iframe {
   min-height: 0;
 }
 
-.auto-body #tv_chart {
+/* Both charts occupy the same slot; only one is ever un-hidden. */
+.auto-body #chart-stack {
+  position: relative;
   flex: 0 0 62%;
   min-width: 0;
   height: 100%;
 }
+
+.auto-body #tv_chart,
+.auto-body #trade_chart {
+  width: 100%;
+  height: 100%;
+}
+
+/* Reads as part of the chart, so the line colours do not need explaining. */
+#trade-legend {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 2;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(13, 17, 23, 0.82);
+  font-size: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+#trade-legend b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+#trade-legend .key::before {
+  content: '';
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-top: 2px solid currentColor;
+}
+
+#trade-legend .key.resting::before {
+  border-top-style: dashed;
+}
+
+#trade-legend .k-entry { color: var(--accent); }
+#trade-legend .k-stop { color: var(--down); }
+#trade-legend .k-target { color: var(--up); }
+#trade-legend .k-resting { color: #d29922; }
+#trade-legend .k-none { color: var(--muted); }
 
 #auto-divider {
   flex: 0 0 4px;
@@ -778,6 +830,24 @@ body.dragging iframe {
   color: var(--down);
 }
 
+/* Unrealised — the part of equity that is still moving. */
+.float {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.float[data-dir="up"] {
+  color: var(--up);
+}
+
+.float[data-dir="down"] {
+  color: var(--down);
+}
+
 .acct-stats {
   display: flex;
   flex-wrap: wrap;
@@ -786,6 +856,13 @@ body.dragging iframe {
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+
+.acct-idle {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 /* Note 23b §8: below 90% adherence the expectancy is not about your system. */

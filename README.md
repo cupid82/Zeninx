@@ -253,21 +253,52 @@ they expire. Both can be closed or cancelled by hand there.
 
 ### Watching several markets
 
-Autotrade rotates. The `trading …` strip above the account opens into a chip per watchlist symbol,
-with shortcuts for **All / Crypto / Forex / Just the chart**. Each run analyses the next symbol in
-the rotation and the strip shows whose turn is next.
+The `trading …` strip above the account opens into a chip per watchlist symbol, with shortcuts for
+**All / Crypto / Forex / Just the chart**. Every symbol selected there is analysed once per cycle,
+one after another, and each result lands in the feed the moment that chart finishes — so the panel
+fills in progressively instead of going quiet for the length of the whole cycle. The status line
+counts the cycle down (`reading ETHUSD (2/4)…`).
 
-It rotates rather than analysing everything each cycle because a 4B model takes 40–90s per chart —
-thirteen symbols per cycle would put twenty minutes between one look at a symbol and the next. One
-chart per run keeps each look fast and gives every symbol a regular turn.
+Sequentially, not in parallel: Ollama serves one compute pool, and two requests in flight against
+qwen3:4b measured 7.3 tok/s aggregate against 7.1 tok/s for one. Concurrency buys nothing here and
+doubles the KV cache. What makes a cycle quick is the per-chart cost — see
+[Making a cycle fast](#making-a-cycle-fast).
+
+Measured: four symbols (BTCUSD, ETHUSD, EURUSD, XAUUSD) on 15m, thinking off, in **48 seconds
+total** — 10.7s to 18.7s per chart.
 
 **Positions are marked on every symbol, every run**, whether or not it is that symbol's turn. This
-matters more than the rotation itself: a stop that only triggers while you happen to be watching is
+matters more than the ordering itself: a stop that only triggers while you happen to be watching is
 not a stop. Verified — a run analysing EURUSD stopped out a BTC position at −1.077R and expired a
 resting ETH order, neither of which it was looking at.
 
 One account is shared across all of them, so the 6% total-open-risk cap and the daily loss limit
-apply across the whole rotation, not per symbol.
+apply across the whole watchlist, not per symbol.
+
+### Making a cycle fast
+
+Three settings decide how long a chart takes, and the first is not obvious.
+
+**Context size is a throughput decision.** The KV cache is allocated up front and competes with the
+weights for VRAM. On a card holding 2.39 GB, `num_ctx: 16384` pushed ~40% of qwen3:4b onto the CPU:
+
+| `num_ctx` | generation | wall time, one chart |
+| --- | --- | --- |
+| 16384 | 5.1 tok/s | ~54s |
+| 8192 | 7.1 tok/s | ~40s |
+| 6144 | 8.6 tok/s | ~36s |
+
+Auto mode uses 8192 with thinking off — real headroom above a prompt that measures ~4.4k tokens,
+without spilling another slice of the model onto the CPU. Thinking needs the room and gets 16384.
+
+**The model stays resident.** `keep_alive: 30m` on every call. Without it Ollama evicts qwen3:4b
+between cycles and pays ~7s reloading it on the next one.
+
+**Short replies.** Generation is the dominant cost, so the reply format tells the model to omit every
+key it is not using rather than padding the object with nulls and `"none"` strings — not trading is
+`{"trade": {"action": "none"}}` and nothing else. `num_predict` caps the worst case at 600 tokens.
+
+If a cycle is still slow, the lever is the number of chips, not the interval.
 
 The model is told it may hold positions on symbols it cannot see, that their stops are being watched
 for it, and that it should not close or adjust a position whose chart it does not have in front of
@@ -277,8 +308,35 @@ it that run.
 
 The chips decide it, and nothing else. The chart is a cross-origin iframe: switching symbol
 **inside** it — its own search box or its own watchlist — cannot be read back by the page, so it
-does not change what is being traded. The two can disagree on screen, which is why the rotation is
+does not change what is being traded. The two can disagree on screen, which is why the watchlist is
 stated explicitly above the account.
+
+### Seeing a trade on the chart
+
+The toolbar has a **TradingView / Trades** switch. They are two different charts in the same slot.
+
+The TradingView widget is hosted and cross-origin. It cannot be drawn on from this page — there is
+no API on the free widget that puts a line at a price — so a position's entry, stop and target can
+never appear on it.
+
+**Trades** renders the same candles the model reads (`/api/candles`, same 20s cache) with
+[Lightweight Charts](https://tradingview.github.io/lightweight-charts/), and hangs the account's own
+levels off them:
+
+| line | meaning |
+| --- | --- |
+| solid, long/short tinted | entry |
+| solid red | stop, and it slides when the model moves it |
+| solid green | target |
+| dashed amber | a resting order that has not filled yet |
+| ▲ / ▼ | where a position opened |
+| ● | where a trade closed, tagged with its R |
+
+Levels repaint on every account refresh, so a stop moved mid-trade moves on screen within seconds.
+Candles refresh on the server's own cache interval. The choice of chart is remembered per browser.
+
+It is the plainer chart of the two — that is the trade-off for being able to draw on it. Switch back
+to TradingView for its drawing palette and indicator library.
 
 ### Qwen's drawing tools
 
@@ -382,6 +440,7 @@ levels only against the candles, because the gap between the two is not a move.
 | [page.html](page.html) | Mode landing page |
 | [modes.js](modes.js) | The four-mode rail, shared by every mode page |
 | [auto.html](auto.html) / [auto.js](auto.js) | Auto mode: toolbar, chart, feed, account, journal |
+| [tradechart.js](tradechart.js) | Our own candles, so entry / stop / target can be drawn on them |
 | [session.js](session.js) | The Autotrade session — the only thing that may wake Qwen |
 | [market.js](market.js) | Candles and indicator math — the chart as numbers |
 | [analyst.js](analyst.js) | One run: prompt, model call, then apply what it asked for |
@@ -390,7 +449,7 @@ levels only against the candles, because the gap between the two is not a move.
 | [knowledge.js](knowledge.js) | The vault, indexed — doctrine card and on-demand lookup |
 | [memory.js](memory.js) | Qwen's memory file — schema, recall, validated writes |
 | `qwen-memory.json` | What it has learned |
-| `paper-account.json` | Positions, journal, archived runs |
+| `paper-account.json` | Positions, journal, equity curve, archived runs |
 | `qwen-drawings.json` | Its chart objects |
 
 ## Widget vs. the Charting Library
@@ -408,6 +467,14 @@ describe **Advanced Charts** (formerly "Charting Library"). Two things about it 
 So the library alone does not give you live charts. This project uses TradingView's hosted
 **Advanced Real-Time Chart widget** (`s3.tradingview.com/tv.js`) instead — the same charting engine,
 served by TradingView with their live data, free and no license required.
+
+The cost of the hosted widget is that it is an iframe on TradingView's origin: the page cannot read
+anything out of it and cannot draw anything into it. That is why the levels the user marks go into
+Qwen's memory rather than onto the chart, and why showing a live trade needed a second chart —
+[Lightweight Charts](https://tradingview.github.io/lightweight-charts/), which is free, open source
+and renders in this page's own DOM, drawing candles this server supplies. See
+[Seeing a trade on the chart](#seeing-a-trade-on-the-chart). Advanced Charts would collapse the two
+back into one, since it is scriptable and supports shapes.
 
 ### If you later get access to the library
 

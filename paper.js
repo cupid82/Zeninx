@@ -106,6 +106,8 @@ const EMPTY = {
   /** Resting limit and stop entry orders, note 04 §3. */
   orders: [],
   journal: [],
+  /** Balance after every close, oldest first — the account's shape over time. */
+  equity_curve: [],
   /** Archived journals from any restart, so a reset never erases a record. */
   archives: [],
   nextId: 1,
@@ -122,6 +124,7 @@ async function load() {
       positions: parsed.positions || [],
       orders: parsed.orders || [],
       journal: parsed.journal || [],
+      equity_curve: parsed.equity_curve || [],
       archives: parsed.archives || [],
       nextOrderId: parsed.nextOrderId || 1,
     };
@@ -461,6 +464,20 @@ function settle(store, position, exitPrice, reason, exitTime) {
   store.balance = Number((store.balance + pnl).toFixed(2));
   store.journal.push(row);
   store.positions = store.positions.filter((p) => p.id !== position.id);
+
+  // The balance after every close, kept on disk. The equity number on screen is
+  // a single figure that says nothing about how it got there; this is the shape
+  // of the account over time, and it survives a restart.
+  store.equity_curve = store.equity_curve || [];
+  store.equity_curve.push({
+    at: row.closed_utc,
+    trade: row.id,
+    balance: store.balance,
+    pnl: row.pnl_currency,
+    r: row.r_multiple,
+  });
+  if (store.equity_curve.length > 500) store.equity_curve.shift();
+
   return row;
 }
 
@@ -760,6 +777,7 @@ async function state(priceBySymbol = {}) {
     positions: open,
     orders,
     journal: store.journal.slice(-200).reverse(),
+    equityCurve: (store.equity_curve || []).slice(-200),
     metrics: metrics(store.journal, store.config, store.balance),
     archived: store.archives.length,
   };
