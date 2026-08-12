@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.cache/
+
+# Generated: a copy of D:\zenin2, rebuilt by scripts/sync-app.js.
+app-src/
+
+# Generated: drawn by scripts/make-icon.js.
+build/icon.ico
+
+*.log
+Thumbs.db

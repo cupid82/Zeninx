@@ -1,0 +1,65 @@
+{
+  "name": "zenin-desktop",
+  "productName": "Zenin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Native Windows shell around the Zenin charts + local Qwen app",
+  "main": "main.js",
+  "scripts": {
+    "sync": "node scripts/sync-app.js",
+    "icon": "node scripts/make-icon.js",
+    "start": "npm run sync && electron .",
+    "dist": "node scripts/build.js"
+  },
+  "build": {
+    "appId": "com.zenin.desktop",
+    "productName": "Zenin",
+    "copyright": "Copyright © 2026",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "boot.html",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-src",
+        "to": "app-src",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/node_modules/**",
+          "!**/.git/**"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Zenin-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Zenin",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^43.4.0",
+    "electron-builder": "^26.15.3"
+  }
+}
