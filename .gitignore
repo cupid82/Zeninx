@@ -28,3 +28,11 @@ __pycache__/
 # written by hand and are, which is why they are excluded from the ignore.
 brain-data/*.json
 !brain-data/strategies/
+
+# Downloaded candles and backtest results. Both are large — two years of 15m
+# BTCUSD alone is 70,000 bars — and both are reproducible from a command:
+#   python -m brain data BTCUSD 15
+#   python -m brain backtest trend-pullback BTCUSD 15
+# A study worth keeping is worth writing down as the command that made it.
+brain-data/candles/
+brain-data/backtests/

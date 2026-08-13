@@ -25,6 +25,7 @@ const prices = require('./prices');
 const paper = require('./paper');
 const drawings = require('./drawings');
 const knowledge = require('./knowledge');
+const brain = require('./brain');
 
 const SYSTEM = `You are running a paper trading account, unattended, on one symbol and one timeframe. You are learning to trade by doing it with fake money and real data, and by keeping an honest record.
 
@@ -37,6 +38,7 @@ The account is one account across every symbol, but each run gives you the chart
 
 WHAT ARRIVES EACH RUN
 - TRADING DOCTRINE: the rules from your textbook. They are not negotiable.
+- WHAT THE RECORD HAS TAUGHT YOU: rules derived from your own closed trades, each one measured and significance-tested before it was allowed to appear. This block is not advice and not theory — it is what actually happened to you, and it outranks the textbook wherever the two disagree. The figures in brackets are the evidence: how many trades, the size of the effect in R, and how likely it is to be chance. It is absent when the record has not yet proven anything, and that absence is honest rather than a gap to fill by guessing.
 - CHART READ: every indicator, computed server-side from live candles. This is the chart, as numbers, for THIS RUN'S symbol only.
 - YOUR DRAWINGS: the objects you have drawn, re-measured against price right now.
 - PAPER ACCOUNT: your equity, open positions and your record so far.
@@ -378,6 +380,18 @@ async function run(
     );
   }
 
+  // A closed trade is the only event that creates new evidence, so it is the
+  // only thing that should trigger a learning cycle.
+  //
+  // Deliberately not awaited. The cycle takes well under a second and the model
+  // is about to spend thirty on generating, so firing it here means the rule
+  // book is already updated by the time the *next* run asks for a brief — the
+  // lesson from this loss reaches the model on the very next symbol, without
+  // anything having waited for it.
+  if (marked.closed.length) {
+    brain.reflect().catch(() => {});
+  }
+
   let quote = null;
   try {
     quote = await prices.getQuote(symbol);
@@ -390,16 +404,26 @@ async function run(
   const price = !analysis.proxy && Number.isFinite(quote?.price) ? quote.price : analysis.price;
   const atrValue = analysis.indicators?.atr;
 
-  const [objects, account, recalled] = await Promise.all([
+  // The brief rides along with the other three: it is a local HTTP call on a
+  // short timeout, so fetching it in parallel costs nothing, and an absent or
+  // slow brain resolves to '' rather than delaying the run.
+  const [objects, account, recalled, learned] = await Promise.all([
     drawings.list(analysis.symbol),
     paper.state({ [analysis.symbol]: price }),
     memory.recall(analysis.symbol),
+    brain.brief(analysis.symbol, analysis.interval),
   ]);
 
   const evaluated = drawings.evaluate(objects, { price, atr: atrValue, candles: analysis.candles });
 
   const context = [
     knowledge.DOCTRINE,
+    '',
+    // Straight after the doctrine, because the two are the same kind of thing —
+    // standing instruction rather than live observation — and the system prompt
+    // tells the model this one wins where they disagree. Putting them adjacent
+    // is what makes that comparison possible instead of theoretical.
+    learned,
     '',
     pendingLookup ? `${knowledge.lookup(pendingLookup) || ''}\n` : '',
     memory.formatRecall(recalled, analysis.symbol),

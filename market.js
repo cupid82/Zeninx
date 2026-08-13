@@ -848,4 +848,20 @@ function formatAnalysis(a) {
   return lines.join('\n');
 }
 
-module.exports = { getCandles, analyze, formatAnalysis, codeForLabel, INTERVALS };
+module.exports = {
+  getCandles,
+  analyze,
+  formatAnalysis,
+  codeForLabel,
+  INTERVALS,
+
+  /**
+   * The raw indicator functions, exposed for one reason: brain/indicators.py
+   * reimplements these in Python so a backtest can compute them bar by bar, and
+   * two implementations of RSI that disagree produce a study of a system that
+   * does not exist. `python -m brain parity` runs both over the same candles
+   * and fails on any disagreement. Nothing in the app reads this — analyze()
+   * remains the way to get a chart read.
+   */
+  __indicators: { sma, ema, emaSeries, rsi, atr, adx, bollinger, donchian },
+};

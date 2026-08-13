@@ -12,6 +12,15 @@ The command line.
     python -m brain serve [--port 877]   HTTP, for the Node app
     python -m brain selftest             prove the statistics are sound
 
+  Learning from history rather than waiting for it:
+
+    python -m brain data BTCUSD 15       download and cache years of candles
+    python -m brain library              what is in the candle store
+    python -m brain systems              the strategies that can be replayed
+    python -m brain backtest trend-pullback BTCUSD 15
+    python -m brain runs                 past backtests
+    python -m brain parity               prove the Python indicators match market.js
+
 Every command takes --json for the machine-readable form, so the same tool
 serves a person reading a terminal and a script parsing output.
 """
@@ -228,6 +237,242 @@ def cmd_serve(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# History
+# ---------------------------------------------------------------------------
+
+
+def cmd_data(args) -> int:
+    from . import candles as candles_mod
+
+    where = candles_mod.route(args.symbol)
+    print(f'\n  {candles_mod.normalise(args.symbol)} {args.interval} from {where["source"]} ({where["ticker"]})')
+    if where['proxy']:
+        print(f'  proxy: {where["proxy"]}')
+
+    def progress(n: int) -> None:
+        # Binance pages a thousand at a time and a multi-year pull is a minute
+        # of silence otherwise.
+        print(f'\r  {n:>8} bars…', end='', flush=True)
+
+    record = candles_mod.download(args.symbol, args.interval, years=args.years, progress=progress)
+    cover = candles_mod.coverage(record)
+
+    print(f'\r  {record["count"]} bars, {cover["from"]} to {cover["to"]} ({cover["days"]} days)      ')
+    if cover['note']:
+        print(f'  note: {cover["note"]}')
+    print(f'  cached at {candles_mod.store_path(args.symbol, args.interval)}\n')
+
+    return _out(record | {'candles': f'{record["count"]} rows'}, args.json) if args.json else 0
+
+
+def cmd_library(args) -> int:
+    from . import candles as candles_mod
+
+    rows = candles_mod.library()
+    if args.json:
+        return _out(rows, True)
+
+    if not rows:
+        print('\n  Nothing downloaded yet.  python -m brain data BTCUSD 15\n')
+        return 0
+
+    lines = ['', f'  Candle store — {len(rows)} series', '  ' + '─' * 66]
+    for row in rows:
+        lines.append(
+            f'  {row["symbol"]:<9} {row["label"]:<4} {row["count"]:>8} bars  '
+            f'{row["from"]} → {row["to"]}  ({row["days"]}d, {row["source"]})'
+        )
+        if row['note']:
+            lines.append(f'  {"":<9} {"":<4} {row["note"]}')
+    lines.append('')
+    print('\n'.join(lines))
+    return 0
+
+
+def cmd_systems(args) -> int:
+    from . import systems as systems_mod
+
+    rows = systems_mod.listing()
+    if args.json:
+        return _out(rows, True)
+
+    lines = ['', f'  {len(rows)} systems', '  ' + '─' * 66]
+    for row in rows:
+        lines += ['', f'  {row["name"]}   (setup_tag: {row["setup_tag"]})', f'    {row["description"]}']
+    lines.append('')
+    print('\n'.join(lines))
+    return 0
+
+
+def cmd_backtest(args) -> int:
+    from . import backtest as backtest_mod
+
+    # Only override what was actually asked for; `None` here means "use the
+    # engine's documented default", not "zero costs".
+    overrides = {
+        key: value
+        for key, value in (
+            ('commission_bps', args.commission),
+            ('slippage_bps', args.slippage),
+            ('risk_pct', args.risk),
+        )
+        if value is not None
+    }
+
+    result = backtest_mod.run(args.system, args.symbol, args.interval, **overrides)
+    path = backtest_mod.save(result)
+
+    report = None
+    if not args.no_learn:
+        report = backtest_mod.learn(result['id'])
+
+    if args.json:
+        return _out({'run': {k: v for k, v in result.items() if k != 'journal'}, 'learned': report}, True)
+
+    record = result['record']
+    lines = [
+        '',
+        f'  {result["system"]} on {result["symbol"]} {result["timeframe"]}',
+        '  ' + '─' * 66,
+        f'  Replayed            {result["bars"]} bars, {result["from"][:10]} to {result["to"][:10]}',
+        f'  Trades              {result["trades"]}'
+        + (f'  ({result["still_open_at_end"]} still open at the end, not counted)' if result['still_open_at_end'] else ''),
+    ]
+
+    if not result['trades']:
+        lines += ['', '  No trades. The conditions never lined up on this data.', '']
+        print('\n'.join(lines))
+        return 0
+
+    lines += [
+        f'  Expectancy          {record["expectancy"]}R    total {record["total_r"]}R',
+        f'  Win rate            {record["win_rate"]}%  ({record["wins"]}W / {record["losses"]}L)',
+        f'  Profit factor       {record["profit_factor"]}   t-stat {record["t_stat"]}',
+        f'  Max drawdown        {record["max_drawdown_r"]}R',
+        f'  Balance             ${result["balance"]} from ${result["starting_balance"]}',
+        '',
+        f'  {result["verdict"]}',
+        '',
+        f'  costs: {result["costs"]["commission_bps"]}bp commission, '
+        f'{result["costs"]["slippage_bps"]}bp slippage, '
+        f'{result["costs"]["risk_pct"] * 100:g}% risk per trade',
+        f'  saved: {path.name}',
+    ]
+
+    if report:
+        lines += [
+            '',
+            f'  Learned in its own sandbox — the live rule book was not touched.',
+            f'    mistakes found    {report["mistakes"]["total"]}',
+        ]
+        for code, count in report['mistakes']['tally'].items():
+            label = mistakes_mod.TYPES[code].label if code in mistakes_mod.TYPES else code
+            lines.append(f'      {count:>4}  {label}')
+        book = report['rules']
+        lines.append(
+            f'    rules             {book["active"]} active, {book["candidate"]} candidate'
+        )
+        lines.append(f'    see: python -m brain runs')
+
+    lines.append('')
+    print('\n'.join(lines))
+    return 0
+
+
+def cmd_runs(args) -> int:
+    from . import backtest as backtest_mod
+
+    rows = backtest_mod.library()
+    if args.json:
+        return _out(rows, True)
+
+    if not rows:
+        print('\n  No backtests yet.  python -m brain backtest trend-pullback BTCUSD 15\n')
+        return 0
+
+    lines = ['', f'  {len(rows)} backtests', '  ' + '─' * 72]
+    for row in rows:
+        record = row.get('record') or {}
+        lines.append(
+            f'  {row["system"]:<19} {row["symbol"]:<8} {row["timeframe"]:<4} '
+            f'{row.get("trades", 0):>5} trades  {record.get("expectancy") or 0:>7}R each  '
+            f'{"learned" if row.get("learned") else ""}'
+        )
+        lines.append(f'    {row["id"]}   {row.get("verdict", "")}')
+    lines.append('')
+    print('\n'.join(lines))
+    return 0
+
+
+def cmd_compare(args) -> int:
+    """Replay every system over one series and learn from the merged record."""
+    from . import backtest as backtest_mod, systems as systems_mod
+
+    names = args.systems or list(systems_mod.SYSTEMS)
+    run_ids = []
+
+    print(f'\n  Comparing {len(names)} systems on {args.symbol} {args.interval}')
+    print('  ' + '─' * 66)
+
+    for name in names:
+        result = backtest_mod.run(name, args.symbol, args.interval)
+        backtest_mod.save(result)
+        run_ids.append(result['id'])
+        record = result['record']
+        print(
+            f'  {name:<19} {result["trades"]:>6} trades   '
+            f'{record["expectancy"] if record["n"] else 0:>7}R each   '
+            f'{record["win_rate"] if record["n"] else 0:>5}% won'
+        )
+
+    merged = backtest_mod.combine(run_ids, name=f'compare-{args.symbol}-{args.interval}'.lower())
+    report = backtest_mod.learn(merged)
+
+    print()
+    print(f'  Merged into one record: {report["trades"]} trades')
+    print(f'  {report["verdict"]}')
+
+    rules_found = [r for r in backtest_mod.learned_rules(merged) if r['state'] == 'active']
+    cohort_rules = [r for r in rules_found if r['code'].startswith('losing_')]
+
+    if cohort_rules:
+        print()
+        print('  What only the comparison could show:')
+        for rule in sorted(cohort_rules, key=lambda r: -abs(r['effect_r']))[:6]:
+            print(f'    • {rule["text"]}')
+            print(f'      [{rule["sample"]} trades, {rule["effect_r"]:+.2f}R, p={rule["p_value"]:g}]')
+    else:
+        print()
+        print('  No system separated from the others by enough to call it. That is a')
+        print('  finding too — they are all losing in much the same way.')
+
+    print(f'\n  {len(rules_found)} active rules total.  python -m brain runs\n')
+    return 0
+
+
+def cmd_parity(args) -> int:
+    """Prove the Python indicators still agree with market.js."""
+    from .parity import check
+
+    result = check()
+
+    if args.json:
+        return _out(result, True)
+
+    if not result['ran']:
+        print(f'\n  Could not run: {result["error"]}\n')
+        return 1
+
+    lines = ['', '  Python indicators vs market.js', '  ' + '─' * 58]
+    for row in result['fields']:
+        mark = 'ok' if row['ok'] else 'MISMATCH'
+        lines.append(f'  {row["field"]:<8} worst relative difference {row["worst"]:.2e}   {mark}')
+    lines += ['', f'  {result["summary"]}', '']
+    print('\n'.join(lines))
+    return 0 if result['ok'] else 1
+
+
 def cmd_selftest(args) -> int:
     import unittest
 
@@ -275,6 +520,39 @@ def build_parser() -> argparse.ArgumentParser:
     serve.set_defaults(func=cmd_serve)
 
     sub.add_parser('selftest', help='prove the statistics are sound').set_defaults(func=cmd_selftest)
+
+    # -- history ------------------------------------------------------------
+
+    data = sub.add_parser('data', help='download and cache historical candles')
+    data.add_argument('symbol')
+    data.add_argument('interval', nargs='?', default='15')
+    data.add_argument('--years', type=float, default=3.0, help='how far back to ask for (default 3)')
+    data.set_defaults(func=cmd_data)
+
+    sub.add_parser('library', help='what is in the candle store').set_defaults(func=cmd_library)
+    sub.add_parser('systems', help='strategies that can be replayed').set_defaults(func=cmd_systems)
+    sub.add_parser('runs', help='past backtests').set_defaults(func=cmd_runs)
+    sub.add_parser('parity', help='prove the Python indicators match market.js').set_defaults(func=cmd_parity)
+
+    back = sub.add_parser('backtest', help='replay a system over cached candles')
+    back.add_argument('system')
+    back.add_argument('symbol')
+    back.add_argument('interval', nargs='?', default='15')
+    back.add_argument('--commission', type=float, default=None, help='basis points per side')
+    back.add_argument('--slippage', type=float, default=None, help='basis points, against you')
+    back.add_argument('--risk', type=float, default=None, help='fraction of balance per trade')
+    back.add_argument(
+        '--no-learn',
+        action='store_true',
+        help='just replay; do not run a learning cycle over the result',
+    )
+    back.set_defaults(func=cmd_backtest)
+
+    compare = sub.add_parser('compare', help='replay every system on one series and rank them')
+    compare.add_argument('symbol')
+    compare.add_argument('interval', nargs='?', default='15')
+    compare.add_argument('--systems', nargs='*', help='defaults to all of them')
+    compare.set_defaults(func=cmd_compare)
 
     return parser
 

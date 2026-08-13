@@ -16,6 +16,7 @@ const session = require('./session');
 const paper = require('./paper');
 const drawings = require('./drawings');
 const knowledge = require('./knowledge');
+const brain = require('./brain');
 
 const PORT = process.env.PORT || 3000;
 const OLLAMA = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
@@ -510,6 +511,34 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // /api/brain/* — everything the Python brain knows, same-origin.
+    //
+    // Proxied rather than fetched directly by the browser for the reason at the
+    // top of this file: the page only ever talks to this origin, so neither the
+    // brain nor Ollama needs CORS configured. The tail of the path is passed
+    // through verbatim, so a route added in service.py is reachable from the UI
+    // without a line changing here.
+    if (urlPath === '/api/brain' || urlPath.startsWith('/api/brain/')) {
+      const tail = urlPath.slice('/api/brain'.length) || '/health';
+      const search = url.search || '';
+
+      if (req.method === 'POST') {
+        // /reflect runs the cycle inline and can take a while; /data,
+        // /backtest and /compare start a job and answer straight away.
+        sendJson(
+          res,
+          200,
+          tail === '/reflect'
+            ? (await brain.reflect()) || { error: 'brain unreachable' }
+            : await brain.post(`${tail}${search}`),
+        );
+        return;
+      }
+
+      sendJson(res, 200, await brain.get(`${tail}${search}`));
+      return;
+    }
+
     // GET /api/price?symbols=CRYPTO:BTCUSD,OANDA:XAUUSD — also drives the
     // live quote chip in the chat header.
     if (urlPath === '/api/price') {
@@ -556,5 +585,27 @@ server.listen(PORT, async () => {
       : `  Textbook        NOT FOUND — ${corpus.error}\n                  set TRADING_NOTES to the vault path`,
   );
 
+  // Started here rather than lazily on the first Autotrade run: the first run
+  // is exactly the one that should already have the rule book, and a cold
+  // interpreter start inside the trading loop costs a second nobody budgeted.
+  const learning = await brain.start();
+  if (learning.ok) {
+    console.log(
+      `  Brain           http://127.0.0.1:${brain.PORT}` +
+      `${learning.adopted ? ' (already running — adopted)' : ''}`,
+    );
+  }
+
   console.log('  Autotrade       asleep — arm it from Auto mode\n');
 });
+
+// Do not leave an orphaned interpreter behind when the server goes down.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    brain.stop();
+    // A tick between the kill and the exit, so the child's handles finish
+    // closing first. See the note in brain.stop().
+    setImmediate(() => process.exit(0));
+  });
+}
+process.on('exit', () => brain.stop());

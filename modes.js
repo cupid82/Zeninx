@@ -10,6 +10,7 @@ const MODES = [
   { name: 'Strategy', href: 'strategy.html' },
   { name: 'Dials', href: 'dials.html' },
   { name: 'Memory', href: 'memory.html' },
+  { name: 'Resources', href: 'resources.html' },
 ];
 
 /** Last path segment, e.g. "auto.html" — "" at the root. */

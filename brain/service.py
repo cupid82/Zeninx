@@ -9,6 +9,24 @@ A small HTTP surface, so the Node app can ask the brain what it knows.
     GET  /strategies                      documents and their results
     POST /reflect                         run a learning cycle now
 
+Learning from history — what the Resources mode drives:
+
+    GET  /library                         cached candle series
+    GET  /systems                         strategies that can be replayed
+    GET  /runs                            past backtests
+    GET  /run?id=…                        one run, with the rules it produced
+    GET  /parity                          do the Python indicators still match market.js
+    GET  /jobs                            long-running work, with progress
+    POST /data?symbol=…&interval=…&years= download candles
+    POST /backtest?system=…&symbol=…      replay one system, then learn from it
+    POST /compare?symbol=…&interval=…     replay every system and rank them
+
+Downloading five years of 15m candles is a minute of paging and a backtest over
+70,000 bars is a few seconds. Both would sit on an HTTP request long enough for
+a browser to give up, so the POSTs above start a job and return immediately;
+`/jobs` is how the page follows along. The work runs on a thread, one job at a
+time per kind, and the result stays readable until the service restarts.
+
 Bound to 127.0.0.1 and nothing else. This serves the contents of a trading
 journal and the reasoning built on top of it; there is no authentication here
 because there is no route in from off the machine, and adding a token would be
@@ -26,15 +44,78 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import config, journal, mistakes as mistakes_mod, reflect
-from . import rules as rules_mod, strategies as strategies_mod
+from . import backtest as backtest_mod, candles as candles_mod, config, journal
+from . import mistakes as mistakes_mod, reflect
+from . import rules as rules_mod, strategies as strategies_mod, systems as systems_mod
 from .brief import build as build_brief
+from .models import utcnow
 from .stats import describe_edge, summarise
 
 
 #: Only one learning cycle at a time. Two concurrent cycles would race on the
 #: rulebook file, and the second would overwrite the first's conclusions.
 _cycle_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Jobs
+# ---------------------------------------------------------------------------
+
+#: job id -> record. Deliberately in memory and deliberately not persisted: a
+#: job is a thing happening now, and a restart means it is not happening any
+#: more. What it *produced* is on disk and is found through /runs and /library.
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+_job_seq = 0
+
+
+def _start_job(kind: str, label: str, work) -> dict:
+    """
+    Run `work(update)` on a thread and return the job record.
+
+    Refuses a second job of the same kind while one is running. Two downloads of
+    the same series would race on one cache file, and two backtests at once on a
+    4B-model machine just make each other slow.
+    """
+    global _job_seq
+
+    with _jobs_lock:
+        busy = next(
+            (j for j in _jobs.values() if j['kind'] == kind and j['status'] == 'running'),
+            None,
+        )
+        if busy:
+            return {**busy, 'rejected': f'already running: {busy["label"]}'}
+
+        _job_seq += 1
+        job = {
+            'id': f'{kind}-{_job_seq}',
+            'kind': kind,
+            'label': label,
+            'status': 'running',
+            'progress': '',
+            'started_at': utcnow(),
+            'finished_at': None,
+            'result': None,
+            'error': None,
+        }
+        _jobs[job['id']] = job
+
+    def update(text: str) -> None:
+        job['progress'] = text
+
+    def runner() -> None:
+        try:
+            job['result'] = work(update)
+            job['status'] = 'done'
+        except Exception as err:  # noqa: BLE001 — a failed job is data, not a crash
+            job['error'] = str(err)
+            job['status'] = 'failed'
+        finally:
+            job['finished_at'] = utcnow()
+
+    threading.Thread(target=runner, daemon=True).start()
+    return job
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -123,6 +204,58 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
+            # ---- history ------------------------------------------------
+
+            if url.path == '/library':
+                self._send(200, {'series': candles_mod.library()})
+                return
+
+            if url.path == '/systems':
+                self._send(200, {'systems': systems_mod.listing()})
+                return
+
+            if url.path == '/runs':
+                self._send(200, {'runs': backtest_mod.library()})
+                return
+
+            if url.path == '/run':
+                run_id = one('id')
+                record = backtest_mod.load_run(run_id)
+                if not record:
+                    self._send(404, {'error': f'no backtest called {run_id}'})
+                    return
+
+                rules_found = backtest_mod.learned_rules(run_id)
+                self._send(
+                    200,
+                    {
+                        **(record.get('meta') or {}),
+                        'rules': rules_found,
+                        'active_rules': [r for r in rules_found if r.get('state') == 'active'],
+                        # The journal itself can be 5,000 rows. The tail is
+                        # enough to see what the trades look like; the file is
+                        # there for anyone who wants all of it.
+                        'recent_trades': (record.get('journal') or [])[-40:],
+                    },
+                )
+                return
+
+            if url.path == '/parity':
+                from .parity import check
+
+                self._send(200, check())
+                return
+
+            if url.path == '/jobs':
+                with _jobs_lock:
+                    # By start time, not by id — ids are strings, so sorting on
+                    # them puts job 10 before job 2.
+                    self._send(
+                        200,
+                        {'jobs': sorted(_jobs.values(), key=lambda j: (j['started_at'], j['id']))},
+                    )
+                return
+
             self._send(404, {'error': f'no route {url.path}'})
 
         except Exception as err:  # noqa: BLE001 — never take the service down
@@ -130,26 +263,138 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         url = urlparse(self.path)
-
-        if url.path != '/reflect':
-            self._send(404, {'error': f'no route {url.path}'})
-            return
+        query = parse_qs(url.query)
+        one = lambda key, default='': (query.get(key) or [default])[0]  # noqa: E731
 
         # Drain the body even when unused, or the client sees a reset.
         length = int(self.headers.get('Content-Length') or 0)
         if length:
             self.rfile.read(length)
 
-        if not _cycle_lock.acquire(blocking=False):
-            self._send(409, {'error': 'a learning cycle is already running'})
-            return
-
         try:
-            self._send(200, reflect.run_cycle())
+            if url.path == '/reflect':
+                if not _cycle_lock.acquire(blocking=False):
+                    self._send(409, {'error': 'a learning cycle is already running'})
+                    return
+                try:
+                    self._send(200, reflect.run_cycle())
+                finally:
+                    _cycle_lock.release()
+                return
+
+            if url.path == '/data':
+                symbol = one('symbol')
+                interval = one('interval', '15')
+                years = float(one('years', '2') or 2)
+                if not symbol:
+                    self._send(400, {'error': 'pass ?symbol='})
+                    return
+
+                def download(update):
+                    record = candles_mod.download(
+                        symbol,
+                        interval,
+                        years=years,
+                        progress=lambda n: update(f'{n:,} bars'),
+                    )
+                    return {
+                        'symbol': record['symbol'],
+                        'interval': record['interval'],
+                        'count': record['count'],
+                        'source': record['source'],
+                        **candles_mod.coverage(record),
+                    }
+
+                self._send(
+                    200,
+                    _start_job('data', f'{candles_mod.normalise(symbol)} {interval}', download),
+                )
+                return
+
+            if url.path == '/backtest':
+                system = one('system')
+                symbol = one('symbol')
+                interval = one('interval', '15')
+                if not system or not symbol:
+                    self._send(400, {'error': 'pass ?system= and ?symbol='})
+                    return
+
+                def replay(update):
+                    update('replaying')
+                    result = backtest_mod.run(system, symbol, interval)
+                    backtest_mod.save(result)
+                    update(f'{result["trades"]} trades — learning')
+                    report = backtest_mod.learn(result['id'])
+                    return {
+                        **{k: v for k, v in result.items() if k != 'journal'},
+                        'learned': report['rules'],
+                        'mistakes': report['mistakes'],
+                    }
+
+                self._send(
+                    200,
+                    _start_job('backtest', f'{system} on {candles_mod.normalise(symbol)} {interval}', replay),
+                )
+                return
+
+            if url.path == '/compare':
+                symbol = one('symbol')
+                interval = one('interval', '15')
+                if not symbol:
+                    self._send(400, {'error': 'pass ?symbol='})
+                    return
+
+                def compare(update):
+                    run_ids = []
+                    ranked = []
+                    for name in systems_mod.SYSTEMS:
+                        update(f'replaying {name}')
+                        result = backtest_mod.run(name, symbol, interval)
+                        backtest_mod.save(result)
+                        run_ids.append(result['id'])
+                        ranked.append(
+                            {
+                                'system': name,
+                                'trades': result['trades'],
+                                'expectancy': result['record'].get('expectancy'),
+                                'win_rate': result['record'].get('win_rate'),
+                                'verdict': result['verdict'],
+                                'id': result['id'],
+                            }
+                        )
+
+                    update('merging and learning')
+                    merged = backtest_mod.combine(
+                        run_ids, name=f'compare-{candles_mod.normalise(symbol)}-{interval}'.lower()
+                    )
+                    report = backtest_mod.learn(merged)
+                    found = backtest_mod.learned_rules(merged)
+
+                    return {
+                        'id': merged,
+                        'ranked': ranked,
+                        'trades': report['trades'],
+                        'verdict': report['verdict'],
+                        'rules': [r for r in found if r.get('state') == 'active'],
+                        # The rules only a comparison can produce: one setup
+                        # measured against the others on the same candles.
+                        'cohort_rules': [
+                            r
+                            for r in found
+                            if r.get('state') == 'active' and str(r.get('code', '')).startswith('losing_')
+                        ],
+                    }
+
+                self._send(
+                    200,
+                    _start_job('backtest', f'comparing every system on {candles_mod.normalise(symbol)} {interval}', compare),
+                )
+                return
+
+            self._send(404, {'error': f'no route {url.path}'})
+
         except Exception as err:  # noqa: BLE001
             self._send(500, {'error': str(err)})
-        finally:
-            _cycle_lock.release()
 
 
 def serve(port: int = 8077, host: str = '127.0.0.1') -> None:

@@ -1361,3 +1361,331 @@ body.dragging iframe {
   background: #223;
   border-radius: 5px;
 }
+
+/* ---- Resources mode: the candle store, the systems, and what was learned ---- */
+
+.resources {
+  max-width: 940px;
+}
+
+.res-head h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.res-sub {
+  margin: 0 0 14px;
+  max-width: 68ch;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.res-status {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.res-status.on {
+  box-shadow: inset 2px 0 0 var(--up);
+}
+
+.res-status.off {
+  box-shadow: inset 2px 0 0 var(--down);
+}
+
+.res-section {
+  margin-top: 32px;
+  padding-top: 22px;
+  border-top: 1px solid var(--border);
+}
+
+.res-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.res-section-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.res-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.res-note {
+  margin: 8px 0 14px;
+  max-width: 72ch;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.res-note code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bubble-user);
+  font-size: 11px;
+}
+
+.res-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.res-form input,
+.res-form select,
+.res-form button,
+.res-close,
+.res-foot button {
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.res-form input {
+  min-width: 150px;
+  cursor: text;
+}
+
+.res-form button:hover,
+.res-close:hover,
+.res-foot button:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* Rows: one downloaded series, one system, one backtest. */
+
+.res-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.res-row {
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+/* The backtest rows are <button> so they are keyboard-reachable; these reset
+   the button defaults that would otherwise fight the row layout. */
+.res-clickable {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.res-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.res-clickable:hover {
+  border-color: var(--accent);
+}
+
+.res-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.res-row-meta {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.res-tag {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bubble-user);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.res-learned {
+  color: var(--up);
+}
+
+.res-dim {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.res-warn {
+  display: block;
+  margin-top: 3px;
+  color: #d9a441;
+}
+
+.res-empty {
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  max-width: 72ch;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.res-verdict {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-style: italic;
+  line-height: 1.55;
+}
+
+.res-verdict.big {
+  margin: 14px 0;
+  font-size: 12.5px;
+  font-style: normal;
+}
+
+.res-up { color: var(--up); }
+.res-down { color: var(--down); }
+.res-flat { color: var(--muted); }
+
+/* The detail panel for one run. */
+
+.res-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.res-stats div {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.res-stats span {
+  display: block;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.res-stats b {
+  display: block;
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.res-h3 {
+  margin: 22px 0 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.res-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.res-rule {
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.res-rule-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.res-rule-evidence {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.res-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 32px 0 40px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.res-foot .res-note {
+  margin: 0;
+  flex: 1;
+}
+
+/* Job progress, pinned bottom-right so it never moves the page under you. */
+
+.res-jobs {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 340px;
+}
+
+.res-job {
+  padding: 10px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  font-size: 11.5px;
+}
+
+.res-job b {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 12px;
+}
+
+.res-job span {
+  color: var(--muted);
+}
+
+.res-job.running {
+  box-shadow: inset 2px 0 0 var(--accent), 0 6px 22px rgba(0, 0, 0, 0.45);
+}
+
+.res-job.done {
+  box-shadow: inset 2px 0 0 var(--up), 0 6px 22px rgba(0, 0, 0, 0.45);
+}
+
+.res-job.failed {
+  box-shadow: inset 2px 0 0 var(--down), 0 6px 22px rgba(0, 0, 0, 0.45);
+}

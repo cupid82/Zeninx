@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Resources</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <nav class="modes">
+      <a class="back" href="index.html">← Chart</a>
+    </nav>
+
+    <main class="mode-body resources">
+      <header class="res-head">
+        <h1>Resources</h1>
+        <p class="res-sub">
+          What the brain learns from. The paper account produces a few trades a week and a
+          rule needs eight in a cohort before it is even tested — so the record is the
+          bottleneck, not the thinking. Here you can hand it years of real candles instead
+          of waiting for them.
+        </p>
+        <div id="brain-status" class="res-status">checking…</div>
+      </header>
+
+      <section class="res-section">
+        <div class="res-section-head">
+          <h2>Candle store</h2>
+          <span class="res-count" id="library-count"></span>
+        </div>
+        <p class="res-note">
+          Downloaded once and cached on disk. Crypto comes from Binance and is complete —
+          every bar back to listing. Everything else comes from Yahoo, where daily history
+          goes back decades but intraday stops at about 60 days no matter what you ask for.
+        </p>
+
+        <form class="res-form" id="data-form">
+          <input id="data-symbol" list="symbol-options" placeholder="BTCUSD" autocomplete="off" required />
+          <select id="data-interval">
+            <option value="15">15m</option>
+            <option value="5">5m</option>
+            <option value="30">30m</option>
+            <option value="60">1h</option>
+            <option value="240">4h</option>
+            <option value="D">1D</option>
+          </select>
+          <select id="data-years">
+            <option value="1">1 year</option>
+            <option value="2" selected>2 years</option>
+            <option value="3">3 years</option>
+            <option value="5">5 years</option>
+          </select>
+          <button type="submit">Download</button>
+        </form>
+
+        <datalist id="symbol-options">
+          <option value="BTCUSD"></option>
+          <option value="ETHUSD"></option>
+          <option value="SOLUSD"></option>
+          <option value="XRPUSD"></option>
+          <option value="XAUUSD"></option>
+          <option value="XAGUSD"></option>
+          <option value="EURUSD"></option>
+          <option value="GBPUSD"></option>
+          <option value="AAPL"></option>
+          <option value="NVDA"></option>
+        </datalist>
+
+        <div id="library" class="res-rows"></div>
+      </section>
+
+      <section class="res-section">
+        <div class="res-section-head">
+          <h2>Systems</h2>
+          <span class="res-count" id="systems-count"></span>
+        </div>
+        <p class="res-note">
+          Strategies as code, so they can be replayed. Each one writes a
+          <code>setup_tag</code> — the same field the model fills in on a live trade — which
+          is what lets a replayed result be scored against a strategy document you wrote.
+        </p>
+        <div id="systems" class="res-rows"></div>
+      </section>
+
+      <section class="res-section">
+        <div class="res-section-head">
+          <h2>Backtests</h2>
+          <span class="res-count" id="runs-count"></span>
+        </div>
+        <p class="res-note">
+          A signal on one bar fills at the next bar's open, stops win tied bars, and both
+          commission and slippage are charged. Every run learns in its own sandbox — the
+          model's live rule book is never written to from here.
+        </p>
+
+        <form class="res-form" id="run-form">
+          <select id="run-system"></select>
+          <select id="run-series"></select>
+          <button type="submit">Replay</button>
+          <button type="button" id="compare-btn" title="Replay every system on the same candles and rank them">
+            Compare all
+          </button>
+        </form>
+
+        <div id="runs" class="res-rows"></div>
+      </section>
+
+      <section class="res-section" id="detail-section" hidden>
+        <div class="res-section-head">
+          <h2 id="detail-title">What it learned</h2>
+          <button type="button" class="res-close" id="detail-close">close</button>
+        </div>
+        <div id="detail"></div>
+      </section>
+
+      <footer class="res-foot">
+        <button type="button" id="parity-btn">Check indicator parity</button>
+        <span class="res-note" id="parity-note">
+          Proves the Python indicators still match market.js. If they ever drift, every
+          backtest afterwards measures a system that does not exist.
+        </span>
+      </footer>
+    </main>
+  </div>
+
+  <div id="jobs" class="res-jobs" hidden></div>
+
+  <script src="modes.js"></script>
+  <script src="resources.js"></script>
+</body>
+</html>

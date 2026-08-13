@@ -23,9 +23,13 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import backtest as backtest_mod
 from . import brief as brief_mod
+from . import candles as candles_mod
 from . import config, journal, mistakes as mistakes_mod, permutation, reflect
 from . import retrieval, rules as rules_mod, stats, strategies as strategies_mod
+from . import systems as systems_mod
+from .indicators import Indicators
 from .jsonstore import StoreError, read_json, write_json
 from .models import Trade, stable_id
 
@@ -1154,6 +1158,373 @@ class TestCli(TempRoot):
     def test_no_command_prints_help(self):
         self.assertEqual(self._run([]), 0)
         self.assertIn('usage', self.last_output.lower())
+
+
+# ---------------------------------------------------------------------------
+# indicators
+# ---------------------------------------------------------------------------
+
+
+def ramp(n: int, start: float = 100.0, step: float = 1.0) -> list[dict]:
+    """A clean rising series. Every bar's range is ±0.5 around its close."""
+    out = []
+    for i in range(n):
+        close = start + i * step
+        out.append(
+            {
+                'time': 1_700_000_000_000 + i * 900_000,
+                'open': close - step / 2,
+                'high': close + 0.5,
+                'low': close - step - 0.5,
+                'close': close,
+                'volume': 1.0,
+            }
+        )
+    return out
+
+
+class TestIndicators(unittest.TestCase):
+    """The arithmetic, and the causality that makes a backtest mean anything."""
+
+    def test_sma_is_the_mean_of_the_window(self):
+        ind = Indicators(ramp(10))
+        # closes are 100..109; the SMA(3) at index 4 covers 102, 103, 104.
+        self.assertAlmostEqual(ind.sma(3)[4], 103.0)
+
+    def test_series_are_none_until_warm(self):
+        ind = Indicators(ramp(30))
+        self.assertIsNone(ind.ema(20)[18])
+        self.assertIsNotNone(ind.ema(20)[19])
+        self.assertIsNone(ind.rsi(14)[13])
+        self.assertIsNotNone(ind.rsi(14)[14])
+
+    def test_rsi_of_an_unbroken_rise_is_one_hundred(self):
+        ind = Indicators(ramp(40))
+        self.assertAlmostEqual(ind.rsi(14)[-1], 100.0)
+
+    def test_a_value_never_depends_on_a_later_bar(self):
+        """
+        The no-look-ahead guarantee, tested rather than trusted.
+
+        Every series is computed twice — once over the whole history, once over
+        a truncated copy — and the values at the shared indices must be
+        identical. If any indicator reached forward, appending future candles
+        would change an earlier value and this would fail.
+        """
+        full = ramp(200)
+        cut = 120
+
+        whole = Indicators(full)
+        prefix = Indicators(full[:cut])
+
+        adx_whole, pdi_whole, _ = whole.adx(14)
+        adx_prefix, pdi_prefix, _ = prefix.adx(14)
+
+        pairs = [
+            (whole.ema(20), prefix.ema(20)),
+            (whole.sma(50), prefix.sma(50)),
+            (whole.rsi(14), prefix.rsi(14)),
+            (whole.atr(14), prefix.atr(14)),
+            (adx_whole, adx_prefix),
+            (pdi_whole, pdi_prefix),
+            (whole.donchian(20)[0], prefix.donchian(20)[0]),
+        ]
+
+        for a, b in pairs:
+            for i in range(cut):
+                if a[i] is None or b[i] is None:
+                    self.assertEqual(a[i], b[i])
+                else:
+                    self.assertAlmostEqual(a[i], b[i], places=10)
+
+    def test_swing_low_only_returns_confirmed_pivots(self):
+        candles = ramp(60)
+        # A clear dip at index 40, which cannot be known until 43.
+        candles[40]['low'] = 1.0
+        ind = Indicators(candles)
+
+        self.assertIsNone(ind.swing_low(41, span=3))
+        self.assertEqual(ind.swing_low(43, span=3), 1.0)
+
+
+# ---------------------------------------------------------------------------
+# the backtest engine
+# ---------------------------------------------------------------------------
+
+
+class TestBacktestEngine(TempRoot):
+    """
+    The four rules in backtest.py's docstring, each tested against a case
+    built so the honest answer and the flattering answer differ.
+    """
+
+    def bars(self, rows: list[tuple]) -> list[dict]:
+        """(open, high, low, close) tuples -> candles."""
+        return [
+            {
+                'time': 1_700_000_000_000 + i * 900_000,
+                'open': o,
+                'high': h,
+                'low': l,
+                'close': c,
+                'volume': 1.0,
+            }
+            for i, (o, h, l, c) in enumerate(rows)
+        ]
+
+    def test_the_stop_wins_a_tied_bar(self):
+        """
+        A bar containing both levels is booked as the loss.
+
+        This is the single most valuable line in the engine: the optimistic
+        reading of the same bar turns a losing system into a winning one, and
+        nothing in an OHLC bar says which level was touched first.
+        """
+        position = {
+            'direction': 'long',
+            'entry': 100.0,
+            'stop': 95.0,
+            'target': 110.0,
+            'distance': 5.0,
+            'mae': 0.0,
+            'mfe': 0.0,
+        }
+        # This bar's range covers the stop AND the target.
+        bar = {'time': 1, 'open': 100.0, 'high': 111.0, 'low': 94.0, 'close': 105.0}
+
+        closed = backtest_mod._mark(position, bar, slippage_bps=0.0)
+
+        self.assertEqual(closed['reason'], 'stop')
+        self.assertEqual(closed['price'], 95.0)
+
+    def test_entry_fills_on_the_next_bar_not_the_signal_bar(self):
+        signal = systems_mod.Signal('long', stop=90.0, target=120.0)
+        entry_bar = {'time': 2, 'open': 101.0, 'high': 105.0, 'low': 100.0, 'close': 104.0}
+
+        opened = backtest_mod._open(signal, entry_bar, risk_currency=100.0, slippage_bps=0.0, index=1)
+
+        # The open of the following bar, never that bar's close and never the
+        # close of the bar the signal was read from.
+        self.assertEqual(opened['entry'], 101.0)
+
+    def test_slippage_always_costs_the_trade(self):
+        signal = systems_mod.Signal('long', stop=90.0, target=120.0)
+        bar = {'time': 2, 'open': 100.0, 'high': 105.0, 'low': 99.0, 'close': 104.0}
+
+        clean = backtest_mod._open(signal, bar, 100.0, slippage_bps=0.0, index=1)
+        slipped = backtest_mod._open(signal, bar, 100.0, slippage_bps=50.0, index=1)
+        self.assertGreater(slipped['entry'], clean['entry'])
+
+        short = systems_mod.Signal('short', stop=110.0, target=80.0)
+        short_slipped = backtest_mod._open(short, bar, 100.0, slippage_bps=50.0, index=1)
+        self.assertLess(short_slipped['entry'], 100.0)
+
+    def test_a_gap_through_the_stop_is_refused_not_invented(self):
+        """The stop is on the wrong side of the fill, so there is no trade."""
+        signal = systems_mod.Signal('long', stop=90.0, target=120.0)
+        gapped = {'time': 2, 'open': 85.0, 'high': 88.0, 'low': 84.0, 'close': 87.0}
+
+        self.assertIsNone(backtest_mod._open(signal, gapped, 100.0, slippage_bps=0.0, index=1))
+
+    def test_size_comes_from_the_stop(self):
+        """A wider stop buys a smaller position, never a bigger loss."""
+        tight = backtest_mod._open(
+            systems_mod.Signal('long', stop=99.0, target=110.0),
+            {'time': 2, 'open': 100.0, 'high': 101.0, 'low': 99.5, 'close': 100.5},
+            risk_currency=100.0,
+            slippage_bps=0.0,
+            index=1,
+        )
+        wide = backtest_mod._open(
+            systems_mod.Signal('long', stop=90.0, target=110.0),
+            {'time': 2, 'open': 100.0, 'high': 101.0, 'low': 99.5, 'close': 100.5},
+            risk_currency=100.0,
+            slippage_bps=0.0,
+            index=1,
+        )
+
+        self.assertAlmostEqual(tight['size'], 100.0)
+        self.assertAlmostEqual(wide['size'], 10.0)
+        # Same risk either way — that is the point of sizing from the stop.
+        self.assertAlmostEqual(tight['size'] * 1.0, wide['size'] * 10.0)
+
+    def test_mae_and_mfe_are_recorded_in_r(self):
+        """mistakes.py reads these; without them its detectors are blind."""
+        position = {
+            'direction': 'long',
+            'entry': 100.0,
+            'stop': 90.0,
+            'target': 200.0,
+            'distance': 10.0,
+            'mae': 0.0,
+            'mfe': 0.0,
+        }
+        backtest_mod._mark(position, {'time': 1, 'open': 100, 'high': 120.0, 'low': 95.0, 'close': 118.0}, 0.0)
+
+        self.assertAlmostEqual(position['mfe'], 2.0)   # +20 on a 10 stop
+        self.assertAlmostEqual(position['mae'], -0.5)  # −5 on a 10 stop
+
+    def test_commission_is_charged_on_both_sides(self):
+        position = {
+            'direction': 'long',
+            'entry': 100.0,
+            'stop': 90.0,
+            'target': 110.0,
+            'size': 1.0,
+            'risk_currency': 10.0,
+            'distance': 10.0,
+            'planned_rr': 1.0,
+            'opened_at': 1_700_000_000_000,
+            'reason': '',
+            'mae': 0.0,
+            'mfe': 1.0,
+        }
+        closed = {'price': 110.0, 'reason': 'target', 'time': 1_700_000_900_000}
+        system = systems_mod.get('trend-pullback')
+
+        free, _ = backtest_mod._book(dict(position), closed, 2000.0, 0.0, 'BTCUSD', '15m', system)
+        charged, _ = backtest_mod._book(dict(position), closed, 2000.0, 50.0, 'BTCUSD', '15m', system)
+
+        self.assertAlmostEqual(free['pnl_currency'], 10.0)
+        self.assertLess(charged['pnl_currency'], free['pnl_currency'])
+
+    def test_a_run_produces_rows_the_journal_can_read(self):
+        """
+        The whole reason the output is account-shaped: every existing analysis
+        works on replayed trades with no special case.
+        """
+        rows = ramp(400, start=100.0, step=0.5)
+        # Give it real structure to trade rather than a straight line.
+        for i in range(0, 400, 7):
+            rows[i]['low'] -= 3.0
+            rows[i]['high'] += 3.0
+
+        write_json(
+            candles_mod.store_path('TESTUSD', '15'),
+            {
+                'version': 1,
+                'symbol': 'TESTUSD',
+                'interval': '15',
+                'label': '15m',
+                'source': 'test',
+                'count': len(rows),
+                'candles': rows,
+            },
+        )
+
+        result = backtest_mod.run('donchian-breakout', 'TESTUSD', '15')
+        path = backtest_mod.save(result)
+
+        self.assertTrue(path.exists())
+
+        # The payoff: the journal reader consumes it unchanged.
+        trades = journal.load_trades(path)
+        self.assertEqual(len(trades), result['trades'])
+        if trades:
+            self.assertTrue(all(t.setup_tag == 'donchian-breakout' for t in trades))
+            # And so does the mistake detector.
+            mistakes_mod.detect(trades)
+
+    def test_combining_runs_lets_cohorts_be_compared(self):
+        """
+        A single-setup journal cannot produce a `losing_setup` rule — there is
+        no rest of the book to measure against. Merging is what makes that
+        family of rules reachable at all.
+        """
+        rows = ramp(400, start=100.0, step=0.5)
+        for i in range(0, 400, 7):
+            rows[i]['low'] -= 3.0
+            rows[i]['high'] += 3.0
+
+        write_json(
+            candles_mod.store_path('TESTUSD', '15'),
+            {
+                'version': 1, 'symbol': 'TESTUSD', 'interval': '15', 'label': '15m',
+                'source': 'test', 'count': len(rows), 'candles': rows,
+            },
+        )
+
+        ids = []
+        for name in ('donchian-breakout', 'trend-pullback'):
+            result = backtest_mod.run(name, 'TESTUSD', '15')
+            backtest_mod.save(result)
+            ids.append(result['id'])
+
+        merged = backtest_mod.combine(ids, name='merged')
+        record = backtest_mod.load_run(merged)
+
+        self.assertIsNotNone(record)
+        combined = journal.load_trades(backtest_mod.runs_dir() / 'merged.json')
+        singles = sum(len(journal.load_trades(backtest_mod.runs_dir() / f'{i}.json')) for i in ids)
+        self.assertEqual(len(combined), singles)
+
+        # Chronological, which is what the revenge-entry detector depends on.
+        stamps = [t.closed_at for t in combined]
+        self.assertEqual(stamps, sorted(stamps))
+
+    def test_a_backtest_never_writes_to_the_live_rule_book(self):
+        """
+        The isolation that keeps a system's evidence separate from the model's.
+
+        `learn()` is a subprocess and not worth spawning here; what matters is
+        that its sandbox is a different directory from the live book, and that
+        the live book is untouched by everything else in a run.
+        """
+        rows = ramp(400, start=100.0, step=0.5)
+        write_json(
+            candles_mod.store_path('TESTUSD', '15'),
+            {
+                'version': 1, 'symbol': 'TESTUSD', 'interval': '15', 'label': '15m',
+                'source': 'test', 'count': len(rows), 'candles': rows,
+            },
+        )
+
+        rules_mod.save_rulebook([])
+        before = read_json(config.PATHS.rulebook)
+
+        result = backtest_mod.run('donchian-breakout', 'TESTUSD', '15')
+        backtest_mod.save(result)
+
+        self.assertEqual(read_json(config.PATHS.rulebook), before)
+
+        sandbox = backtest_mod.runs_dir() / f'{result["id"]}-brain'
+        self.assertNotEqual(sandbox.resolve(), config.PATHS.brain_dir.resolve())
+
+
+class TestCandleRouting(unittest.TestCase):
+    """Routing only — nothing here touches the network."""
+
+    def test_crypto_goes_to_binance_against_the_stablecoin(self):
+        route = candles_mod.route('CRYPTO:BTCUSD')
+        self.assertEqual(route['source'], 'binance')
+        self.assertEqual(route['ticker'], 'BTCUSDT')
+
+    def test_metals_are_proxied_to_futures_and_say_so(self):
+        route = candles_mod.route('OANDA:XAUUSD')
+        self.assertEqual(route['source'], 'yahoo')
+        self.assertEqual(route['ticker'], 'GC=F')
+        self.assertTrue(route['proxy'])
+
+    def test_fx_pairs_get_the_yahoo_suffix(self):
+        self.assertEqual(candles_mod.route('FX:EURUSD')['ticker'], 'EURUSD=X')
+
+    def test_a_stock_is_passed_through(self):
+        route = candles_mod.route('AAPL')
+        self.assertEqual(route['source'], 'yahoo')
+        self.assertEqual(route['ticker'], 'AAPL')
+
+    def test_folding_builds_the_higher_timeframe(self):
+        rows = [
+            {'time': i, 'open': 10 + i, 'high': 20 + i, 'low': 5 + i, 'close': 15 + i, 'volume': 1}
+            for i in range(8)
+        ]
+        folded = candles_mod.fold(rows, 4)
+
+        self.assertEqual(len(folded), 2)
+        self.assertEqual(folded[0]['open'], rows[0]['open'])
+        self.assertEqual(folded[0]['close'], rows[3]['close'])
+        self.assertEqual(folded[0]['high'], max(r['high'] for r in rows[:4]))
+        self.assertEqual(folded[0]['low'], min(r['low'] for r in rows[:4]))
 
 
 if __name__ == '__main__':
