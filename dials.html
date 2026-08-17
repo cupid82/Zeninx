@@ -13,9 +13,49 @@
       <a class="back" href="index.html">← Chart</a>
     </nav>
 
-    <main class="mode-body"></main>
+    <main class="mode-body dials">
+      <!-- The selection, and the one button. Everything below reads this and
+           only this: the dials are taken on the symbol picked here, never on
+           whatever the widget's own search box was last pointed at. -->
+      <div class="toolbar">
+        <div class="tb-group">
+          <select id="symbol" title="Which chart the dials read"></select>
+        </div>
+
+        <div class="tb-group" id="intervals" title="Timeframe"></div>
+
+        <div class="tb-group">
+          <button type="button" id="summarize" title="Read the dials on the selected chart, then have Qwen summarise it">
+            Summarize
+          </button>
+        </div>
+
+        <span class="dial-selected" id="selected"></span>
+        <span id="status" data-state="idle">local</span>
+      </div>
+
+      <!-- Chart on top -->
+      <div id="tv_chart"></div>
+
+      <div id="dials-hsplit" role="separator" aria-orientation="horizontal"></div>
+
+      <!-- Dials underneath it, and whatever Qwen made of them -->
+      <div class="dials-lower">
+        <section class="dial-deck" id="deck">
+          <div class="dial-empty">Press <strong>Summarize</strong> to take a reading.</div>
+        </section>
+
+        <!-- Outside #summary, which is emptied on every press: what the dials
+             are made of is true of the app, not of one reading. -->
+        <p class="dial-strategies" id="strategy-note">checking the dial strategies…</p>
+
+        <section class="dial-summary" id="summary"></section>
+      </div>
+    </main>
   </div>
 
+  <script src="https://s3.tradingview.com/tv.js"></script>
   <script src="modes.js"></script>
+  <script src="dials.js"></script>
 </body>
 </html>

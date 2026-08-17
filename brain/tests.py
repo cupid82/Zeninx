@@ -26,6 +26,7 @@ from pathlib import Path
 from . import backtest as backtest_mod
 from . import brief as brief_mod
 from . import candles as candles_mod
+from . import dials as dials_mod
 from . import config, journal, mistakes as mistakes_mod, permutation, reflect
 from . import retrieval, rules as rules_mod, stats, strategies as strategies_mod
 from . import systems as systems_mod
@@ -1525,6 +1526,221 @@ class TestCandleRouting(unittest.TestCase):
         self.assertEqual(folded[0]['close'], rows[3]['close'])
         self.assertEqual(folded[0]['high'], max(r['high'] for r in rows[:4]))
         self.assertEqual(folded[0]['low'], min(r['low'] for r in rows[:4]))
+
+
+class TestDials(unittest.TestCase):
+    """
+    The needle, and mostly the refusal to move it.
+
+    The registry ships empty, so almost every test here registers throwaway
+    strategies into it and puts it back afterwards. `test_the_registry_ships_empty`
+    is the one that guards the shipped state, and it is the reason the others
+    have to clean up after themselves.
+    """
+
+    def setUp(self):
+        self._saved = dict(dials_mod.DIAL_STRATEGIES)
+        dials_mod.DIAL_STRATEGIES.clear()
+
+    def tearDown(self):
+        dials_mod.DIAL_STRATEGIES.clear()
+        dials_mod.DIAL_STRATEGIES.update(self._saved)
+
+    @staticmethod
+    def _candles(n=200):
+        return [
+            {'time': i * 60_000, 'open': 100, 'high': 101, 'low': 99, 'close': 100 + math.sin(i / 9), 'volume': 1}
+            for i in range(n)
+        ]
+
+    @staticmethod
+    def _always(name, group, direction, warmup=5):
+        return dials_mod.DialStrategy(
+            name=name,
+            group=group,
+            description='',
+            warmup=warmup,
+            read=lambda ind, i, d=direction: dials_mod.Vote(d),
+        )
+
+    # -- the shipped state ------------------------------------------------
+
+    def test_the_registry_ships_empty(self):
+        """
+        Nothing invents a strategy. If this fails someone added one, and every
+        needle in the app is now expressing an opinion nobody asked for.
+        """
+        self.assertEqual(self._saved, {})
+
+    def test_an_empty_registry_draws_no_gauges(self):
+        payload = dials_mod.read(self._candles())
+
+        self.assertTrue(payload['ok'])
+        self.assertTrue(payload['empty'])
+        self.assertEqual(payload['gauges'], [])
+        self.assertEqual(payload['strategies'], 0)
+
+    def test_an_empty_registry_never_reports_neutral(self):
+        """
+        Neutral is a market opinion. Having read nothing is not one, and the
+        block handed to the model has to keep them apart.
+        """
+        text = dials_mod.describe(dials_mod.read(self._candles()))
+
+        self.assertIn('no reading', text.lower())
+        self.assertNotIn('Neutral', text)
+
+    def test_every_strategy_abstaining_is_also_no_reading(self):
+        dials_mod.register(
+            dials_mod.DialStrategy('quiet', 'Oscillators', '', 5, lambda ind, i: None)
+        )
+        payload = dials_mod.read(self._candles())
+
+        self.assertTrue(payload['empty'])
+        self.assertEqual(payload['gauges'], [])
+        self.assertEqual(len(payload['abstained']), 1)
+
+    # -- scoring ----------------------------------------------------------
+
+    def test_a_unanimous_group_pins_the_needle(self):
+        dials_mod.register(self._always('a', 'Moving Averages', 'buy'))
+        dials_mod.register(self._always('b', 'Moving Averages', 'buy'))
+
+        payload = dials_mod.read(self._candles())
+        summary, group = payload['gauges']
+
+        self.assertEqual(group['score'], 1.0)
+        self.assertEqual(group['label'], 'Strong buy')
+        self.assertEqual(summary['score'], 1.0)
+
+    def test_disagreement_lands_between_them(self):
+        dials_mod.register(self._always('up', 'Moving Averages', 'buy'))
+        dials_mod.register(self._always('down', 'Oscillators', 'sell'))
+
+        payload = dials_mod.read(self._candles())
+
+        self.assertEqual(payload['gauges'][0]['name'], dials_mod.SUMMARY)
+        self.assertEqual(payload['gauges'][0]['score'], 0.0)
+        self.assertEqual(payload['gauges'][0]['label'], 'Neutral')
+
+    def test_summary_averages_groups_not_votes(self):
+        """
+        Nine oscillators against one trend read is 1-1 on the Summary, not 9-1.
+        A group is an idea, and an idea does not get louder by being
+        implemented more times.
+        """
+        for n in range(9):
+            dials_mod.register(self._always(f'osc{n}', 'Oscillators', 'sell'))
+        dials_mod.register(self._always('trend', 'Moving Averages', 'buy'))
+
+        payload = dials_mod.read(self._candles())
+        summary = payload['gauges'][0]
+
+        self.assertEqual(summary['score'], 0.0)
+        # Per-vote averaging would have given -0.8 and a "Strong sell" face.
+        self.assertEqual(summary['label'], 'Neutral')
+
+    def test_abstentions_are_excluded_rather_than_counted_neutral(self):
+        """
+        Two buys and a strategy with no view is Strong buy. Counting the
+        abstention as Neutral would drag it to +0.67 and a plain Buy.
+        """
+        dials_mod.register(self._always('a', 'Oscillators', 'buy'))
+        dials_mod.register(self._always('b', 'Oscillators', 'buy'))
+        dials_mod.register(
+            dials_mod.DialStrategy('c', 'Oscillators', '', 5, lambda ind, i: None)
+        )
+
+        group = dials_mod.read(self._candles())['gauges'][1]
+
+        self.assertEqual(group['score'], 1.0)
+        self.assertEqual(group['counts'], {'buy': 2, 'neutral': 0, 'sell': 0})
+
+    def test_an_explicit_neutral_vote_does_count(self):
+        """The other half of the rule above: a stated Neutral is a reading."""
+        dials_mod.register(self._always('a', 'Oscillators', 'buy'))
+        dials_mod.register(self._always('b', 'Oscillators', 'neutral'))
+
+        group = dials_mod.read(self._candles())['gauges'][1]
+
+        self.assertEqual(group['score'], 0.5)
+        self.assertEqual(group['counts'], {'buy': 1, 'neutral': 1, 'sell': 0})
+
+    # -- bands ------------------------------------------------------------
+
+    def test_the_bands_are_tradingviews(self):
+        for score, expected in [
+            (-1.0, 'Strong sell'),
+            (-0.51, 'Strong sell'),
+            (-0.5, 'Sell'),
+            (-0.11, 'Sell'),
+            (-0.1, 'Neutral'),
+            (0.0, 'Neutral'),
+            (0.09, 'Neutral'),
+            (0.1, 'Buy'),
+            (0.49, 'Buy'),
+            (0.5, 'Strong buy'),
+            (1.0, 'Strong buy'),
+        ]:
+            self.assertEqual(dials_mod.label_for(score), expected, f'score {score}')
+
+    # -- not falling over -------------------------------------------------
+
+    def test_one_broken_strategy_does_not_take_the_dial_down(self):
+        def explode(ind, i):
+            raise ValueError('bad indicator')
+
+        dials_mod.register(dials_mod.DialStrategy('boom', 'Oscillators', '', 5, explode))
+        dials_mod.register(self._always('fine', 'Oscillators', 'buy'))
+
+        payload = dials_mod.read(self._candles())
+
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['gauges'][1]['score'], 1.0)
+        self.assertIn('bad indicator', payload['abstained'][0]['reason'])
+
+    def test_a_cold_strategy_abstains_rather_than_reading_a_warmup(self):
+        dials_mod.register(self._always('slow', 'Oscillators', 'buy', warmup=500))
+
+        payload = dials_mod.read(self._candles(200))
+
+        self.assertTrue(payload['empty'])
+        self.assertIn('needs 500 bars', payload['abstained'][0]['reason'])
+
+    def test_no_candles_is_an_error_not_a_needle(self):
+        payload = dials_mod.read([])
+
+        self.assertFalse(payload['ok'])
+        self.assertEqual(payload['gauges'], [])
+
+    def test_a_bar_outside_the_series_is_refused(self):
+        self.assertFalse(dials_mod.read(self._candles(10), at=99)['ok'])
+
+    def test_registering_the_same_name_twice_is_refused(self):
+        dials_mod.register(self._always('a', 'Oscillators', 'buy'))
+        with self.assertRaises(KeyError):
+            dials_mod.register(self._always('a', 'Moving Averages', 'sell'))
+
+    # -- what the model is handed -----------------------------------------
+
+    def test_the_block_names_every_dial_and_its_votes(self):
+        dials_mod.register(self._always('ema-stack', 'Moving Averages', 'buy'))
+
+        text = dials_mod.describe(dials_mod.read(self._candles()))
+
+        self.assertIn('Summary: Strong buy', text)
+        self.assertIn('Moving Averages: Strong buy', text)
+        self.assertIn('ema-stack: buy', text)
+
+    def test_reading_the_last_bar_by_default(self):
+        dials_mod.register(self._always('a', 'Oscillators', 'buy'))
+        candles = self._candles(200)
+
+        payload = dials_mod.read(candles)
+
+        self.assertEqual(payload['at'], 199)
+        self.assertEqual(payload['price'], candles[-1]['close'])
+        self.assertEqual(payload['bar_time'], candles[-1]['time'])
 
 
 if __name__ == '__main__':

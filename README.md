@@ -116,9 +116,10 @@ the first installed model. The header shows whichever it actually resolved.
 
 ## Modes
 
-The **Open** button in the chat header leads to [page.html](page.html), a rail of four modes.
-Only Auto is built; Strategy, Dials and Memory are empty pages waiting for content. The rail
-itself lives in [modes.js](modes.js) — add a mode by adding a line there and an html file.
+The **Open** button in the chat header leads to [page.html](page.html), a rail of modes.
+Auto, Dials and Resources are built; Strategy and Memory are empty pages waiting for content.
+The rail itself lives in [modes.js](modes.js) — add a mode by adding a line there and an html
+file.
 
 ### Auto mode
 
@@ -431,6 +432,60 @@ COMEX futures (`GC=F`) while the spot quote still comes from `api.gold-api.com`.
 basis of a few dollars over spot. The chart read says so explicitly and tells the model to measure
 levels only against the candles, because the gap between the two is not a move.
 
+### Dials mode
+
+[dials.html](dials.html) is the selected chart on top and a set of TradingView-style needles
+underneath it. One button: **Summarize** takes a reading, draws it, then has Qwen describe that
+chart against it, underneath the dials.
+
+There is no chat column here and no transcript. Every press is a fresh three-message call — the
+standing instructions, the reading taken seconds ago, and the question — so a summary can never
+quote a needle from a different symbol or from ten minutes ago, which is exactly what a running
+conversation beside a live instrument invites. Ask-anything lives in the chat pane on the main
+page; this mode does one thing. The dials are drawn before the model is asked and are drawn
+whether or not it answers: what the strategies scored is a fact, and it should not be hidden
+behind a 4B model thinking for a minute, or behind Ollama being off.
+
+The dials are empty. `DIAL_STRATEGIES` in [brain/dials.py](brain/dials.py) is an empty registry,
+and nothing in this repo puts anything in it — the strategies are yours to add. Until they are
+there the needles are not drawn at all and the page says so, which is deliberate: a needle
+resting on **Neutral** is a market opinion, and showing one when no strategy has run would be a
+reading nobody took. The same holds in the prompt, so the model reports "nothing has been read"
+rather than describing the dials as balanced.
+
+Adding one is a single entry — a function that gets the indicators and a bar index and returns
+`Vote('buy' | 'sell' | 'neutral')`. The full shape is in the module docstring. This is a third
+kind of strategy and the distinction is the point:
+
+| | returns | asked |
+| --- | --- | --- |
+| [brain/strategies.py](brain/strategies.py) | nothing — it is prose | scored against what the model tagged |
+| [brain/systems.py](brain/systems.py) | a direction **and levels** | only on bars where it triggers |
+| [brain/dials.py](brain/dials.py) | a direction, nothing else | on every bar, always |
+
+A breakout system is silent on 99% of bars and that is correct. A dial that is silent on 99% of
+bars is broken — so they are separate registries, and a strategy written for one does not mean
+the same thing in the other.
+
+Each strategy declares a `group`, and each distinct group becomes its own dial under the
+Summary. Summary is the mean of the *group* scores rather than of every vote, so fifteen
+oscillators cannot outvote three trend reads by being more numerous. Score bands are
+TradingView's own five, at the same cut points. A strategy that throws is dropped from the
+reading and listed as abstaining rather than taking the whole dial down with it.
+
+Where the work happens:
+
+- Candles come from `market.js`, the same source as the chart, the model and the trade overlay —
+  so the needles cannot end up describing a different series than the one on screen.
+- `server.js` fetches them and posts them to the brain at `/dials`. It owns the candles.
+- `brain/dials.py` owns the strategies and the arithmetic.
+- `dials.js` draws an arc and a needle at an angle it was given. No strategy logic in the browser.
+
+Symbol changes inside the TradingView widget are turned **off** here. The widget is a
+cross-origin iframe, so a symbol picked in its own search box never reaches this page — the
+chart and the needles would then be showing two different markets. The `<select>` in the toolbar
+is the selection, and changing it clears any reading on screen.
+
 ## Files
 
 | File | Purpose |
@@ -444,6 +499,7 @@ levels only against the candles, because the gap between the two is not a move.
 | [page.html](page.html) | Mode landing page |
 | [modes.js](modes.js) | The four-mode rail, shared by every mode page |
 | [auto.html](auto.html) / [auto.js](auto.js) | Auto mode: toolbar, chart, feed, account, journal |
+| [dials.html](dials.html) / [dials.js](dials.js) | Dials mode: selected chart, needles under it, one Summarize button |
 | [tradechart.js](tradechart.js) | Our own candles, so entry / stop / target can be drawn on them |
 | [session.js](session.js) | The Autotrade session — the only thing that may wake Qwen |
 | [market.js](market.js) | Candles and indicator math — the chart as numbers |

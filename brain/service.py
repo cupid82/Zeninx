@@ -9,6 +9,11 @@ A small HTTP surface, so the Node app can ask the brain what it knows.
     GET  /strategies                      documents and their results
     POST /reflect                         run a learning cycle now
 
+What the Dials mode drives:
+
+    GET  /dials/strategies                what the dials are made of
+    POST /dials                           read them on candles sent in the body
+
 Learning from history — what the Resources mode drives:
 
     GET  /library                         cached candle series
@@ -45,7 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import backtest as backtest_mod, candles as candles_mod, config, journal
-from . import mistakes as mistakes_mod, reflect
+from . import dials as dials_mod, mistakes as mistakes_mod, reflect
 from . import rules as rules_mod, strategies as strategies_mod, systems as systems_mod
 from .brief import build as build_brief
 from .models import utcnow
@@ -214,6 +219,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {'systems': systems_mod.listing()})
                 return
 
+            # What the dials are made of. The page asks once, on load, so it
+            # can say "no strategies loaded" without having to fetch candles
+            # first just to be told there was nothing to read them with.
+            if url.path == '/dials/strategies':
+                self._send(
+                    200,
+                    {'strategies': dials_mod.listing(), 'count': len(dials_mod.DIAL_STRATEGIES)},
+                )
+                return
+
             if url.path == '/runs':
                 self._send(200, {'runs': backtest_mod.library()})
                 return
@@ -266,12 +281,39 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         one = lambda key, default='': (query.get(key) or [default])[0]  # noqa: E731
 
-        # Drain the body even when unused, or the client sees a reset.
+        # Always drained, even when unused, or the client sees a reset.
         length = int(self.headers.get('Content-Length') or 0)
-        if length:
-            self.rfile.read(length)
+        raw = self.rfile.read(length) if length else b''
 
         try:
+            # POST /dials — read the registered strategies on candles sent in
+            # the body.
+            #
+            # The candles come from the caller rather than from this package's
+            # own cache, and that is the whole point: `candles.py` holds years
+            # of downloaded history for backtesting, while the dials describe
+            # the bar on the screen right now. Node already has that series
+            # live in market.js, and one source for "what the chart shows"
+            # means the dials cannot disagree with the chart.
+            if url.path == '/dials':
+                body = json.loads(raw or b'{}')
+                candles = body.get('candles') or []
+                if not isinstance(candles, list):
+                    self._send(400, {'error': 'candles must be an array'})
+                    return
+
+                payload = dials_mod.read(candles, body.get('at'))
+                self._send(
+                    200,
+                    {
+                        **payload,
+                        'symbol': body.get('symbol'),
+                        'interval': body.get('interval'),
+                        'text': dials_mod.describe(payload),
+                    },
+                )
+                return
+
             if url.path == '/reflect':
                 if not _cycle_lock.acquire(blocking=False):
                     self._send(409, {'error': 'a learning cycle is already running'})

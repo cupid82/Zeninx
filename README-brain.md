@@ -163,11 +163,12 @@ each one.
 | [mistakes.py](brain/mistakes.py) | the detectors and what each becomes |
 | [rules.py](brain/rules.py) | propose → promote → retire |
 | [strategies.py](brain/strategies.py) | parse documents, attach trades, score |
+| [dials.py](brain/dials.py) | one bar, many opinions, averaged into a needle — **empty registry** |
 | [retrieval.py](brain/retrieval.py) | BM25, so the right lesson surfaces |
 | [reflect.py](brain/reflect.py) | one learning cycle |
 | [brief.py](brain/brief.py) | the block the model reads |
 | [service.py](brain/service.py) | HTTP for the Node app |
-| [tests.py](brain/tests.py) | 117 tests |
+| [tests.py](brain/tests.py) | 154 tests |
 
 Written to: `brain-data/rulebook.json`, `mistakes.json`, `cycles.json`,
 `strategy-index.json`.

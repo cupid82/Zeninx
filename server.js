@@ -539,6 +539,44 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // GET /api/dials?symbol=…&interval=15 — the needle readings for one chart.
+    //
+    // Candles are fetched here and posted to the brain rather than letting the
+    // brain load its own. `market.getCandles` is what the chart, the model and
+    // the trade overlay all read, so routing the dials through it too means
+    // they cannot end up describing a different series than the one on screen.
+    // The Python side owns the strategies and the arithmetic; this owns the
+    // candles. Nothing here decides buy or sell.
+    if (urlPath === '/api/dials') {
+      const symbol = url.searchParams.get('symbol');
+      if (!symbol) {
+        sendJson(res, 400, { error: 'pass ?symbol=' });
+        return;
+      }
+
+      const interval = url.searchParams.get('interval') || '15';
+      const data = await market.getCandles(symbol, interval);
+
+      const reading = await brain.post('/dials', {
+        body: {
+          symbol: data.symbol,
+          interval: data.interval,
+          candles: data.candles,
+          // Optional: read a bar other than the last, for stepping back.
+          ...(url.searchParams.has('at') ? { at: Number(url.searchParams.get('at')) } : {}),
+        },
+      });
+
+      sendJson(res, 200, {
+        ...reading,
+        symbol: data.symbol,
+        name: data.name,
+        interval: data.interval,
+        source: data.source,
+      });
+      return;
+    }
+
     // GET /api/price?symbols=CRYPTO:BTCUSD,OANDA:XAUUSD — also drives the
     // live quote chip in the chat header.
     if (urlPath === '/api/price') {

@@ -106,11 +106,22 @@ function findPython() {
 
 /* ---------------- talking to it ---------------- */
 
-async function request(route, { method = 'GET', timeout = BRIEF_TIMEOUT_MS } = {}) {
+async function request(route, { method = 'GET', timeout = BRIEF_TIMEOUT_MS, body } = {}) {
+  // BaseHTTPRequestHandler reads a fixed Content-Length and nothing else, so a
+  // bodyless POST must still declare zero — without it the handler blocks on a
+  // read that never arrives.
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+
   const res = await fetch(`${BASE}${route}`, {
     method,
     signal: AbortSignal.timeout(timeout),
-    headers: method === 'POST' ? { 'Content-Length': '0' } : undefined,
+    body: payload,
+    headers:
+      method === 'POST'
+        ? payload === undefined
+          ? { 'Content-Length': '0' }
+          : { 'Content-Type': 'application/json' }
+        : undefined,
   });
   if (!res.ok) throw new Error(`brain ${route} returned ${res.status}`);
   return res.json();
@@ -274,15 +285,17 @@ async function get(route, timeout = 10_000) {
 }
 
 /**
- * Passthrough for the writing routes: /data, /backtest, /compare.
+ * Passthrough for the writing routes: /data, /backtest, /compare, /dials.
  *
- * These start a job and answer immediately, so the timeout covers the reply and
- * not the work — a five-year download keeps paging long after this has
- * returned, and /jobs is how its progress is followed.
+ * The job-starting routes answer immediately, so the timeout covers the reply
+ * and not the work — a five-year download keeps paging long after this has
+ * returned, and /jobs is how its progress is followed. /dials is the exception:
+ * it does its work inline, but its work is arithmetic over a few thousand bars
+ * and finishes in milliseconds.
  */
-async function post(route, timeout = 15_000) {
+async function post(route, { body, timeout = 15_000 } = {}) {
   try {
-    return await request(route, { method: 'POST', timeout });
+    return await request(route, { method: 'POST', timeout, body });
   } catch (err) {
     return { error: err.message };
   }
