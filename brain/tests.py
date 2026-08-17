@@ -27,7 +27,7 @@ from . import backtest as backtest_mod
 from . import brief as brief_mod
 from . import candles as candles_mod
 from . import dials as dials_mod
-from . import config, journal, mistakes as mistakes_mod, permutation, reflect
+from . import config, journal, mistakes as mistakes_mod, patterns, permutation, reflect
 from . import retrieval, rules as rules_mod, stats, strategies as strategies_mod
 from . import systems as systems_mod
 from .indicators import Indicators
@@ -1565,12 +1565,41 @@ class TestDials(unittest.TestCase):
 
     # -- the shipped state ------------------------------------------------
 
-    def test_the_registry_ships_empty(self):
+    def test_the_shipped_registry_is_well_formed(self):
         """
-        Nothing invents a strategy. If this fails someone added one, and every
-        needle in the app is now expressing an opinion nobody asked for.
+        The registry used to ship empty and this test guarded that. It now ships
+        the vault's reads, so what it guards is their shape instead: every
+        strategy needs a group (the group is the only layout the page has), a
+        warmup (or it votes off a half-warm indicator) and a callable read.
+
+        A strategy that fails this does not draw a broken dial — it drags a real
+        needle with an opinion nobody can trace.
         """
-        self.assertEqual(self._saved, {})
+        self.assertTrue(self._saved, 'the shipped dial registry is empty')
+
+        for name, strategy in self._saved.items():
+            self.assertEqual(name, strategy.name, 'registry key must match the strategy name')
+            self.assertTrue(strategy.group, f'{name} has no group')
+            self.assertTrue(strategy.description, f'{name} has no description')
+            self.assertGreater(strategy.warmup, 0, f'{name} has no warmup')
+            self.assertTrue(callable(strategy.read), f'{name} has no read')
+
+    def test_every_shipped_strategy_returns_a_vote_or_abstains(self):
+        """
+        A read may vote or return None. Anything else — a bare string, a float,
+        a tuple — would be counted into an average as whatever it coerced to.
+        """
+        dials_mod.DIAL_STRATEGIES.update(self._saved)
+        candles = self._candles(400)
+        ind = Indicators(candles)
+
+        for name, strategy in self._saved.items():
+            for i in range(strategy.warmup, len(candles), 37):
+                vote = strategy.read(ind, i)
+                if vote is None:
+                    continue
+                self.assertIsInstance(vote, dials_mod.Vote, f'{name} returned {type(vote).__name__}')
+                self.assertIn(vote.direction, ('buy', 'sell', 'neutral'), f'{name} voted {vote.direction!r}')
 
     def test_an_empty_registry_draws_no_gauges(self):
         payload = dials_mod.read(self._candles())
@@ -1741,6 +1770,349 @@ class TestDials(unittest.TestCase):
         self.assertEqual(payload['at'], 199)
         self.assertEqual(payload['price'], candles[-1]['close'])
         self.assertEqual(payload['bar_time'], candles[-1]['time'])
+
+
+def bars(spec: list[tuple[float, float, float, float]], volume: float = 100.0) -> list[dict]:
+    """Candles from (open, high, low, close) tuples, so a shape can be written out by hand."""
+    return [
+        {'time': i * 60_000, 'open': o, 'high': h, 'low': l, 'close': c, 'volume': volume}
+        for i, (o, h, l, c) in enumerate(spec)
+    ]
+
+
+class TestPatterns(unittest.TestCase):
+    """
+    The vault's shapes, and the two properties that make them worth having:
+    they mean what the source says, and they cannot see the future.
+    """
+
+    # -- fair value gaps ---------------------------------------------------
+
+    def test_a_bullish_gap_is_bounded_by_the_wicks(self):
+        """
+        Candle 1's HIGH to candle 3's LOW. Gaps use wicks; order blocks use
+        bodies. Getting that backwards moves the entry by the length of a wick,
+        every time, silently.
+        """
+        ind = Indicators(bars([(10, 11, 9, 10), (11, 16, 11, 15), (16, 18, 14, 17)]))
+
+        gap = patterns.fair_value_gap(ind, 2)
+
+        self.assertIsNotNone(gap)
+        self.assertEqual(gap.kind, 'bisi')
+        self.assertEqual((gap.low, gap.high), (11, 14))
+        self.assertEqual(gap.midpoint, 12.5)
+
+    def test_overlapping_candles_are_not_a_gap(self):
+        ind = Indicators(bars([(10, 15, 9, 14), (14, 16, 13, 15), (15, 17, 12, 16)]))
+        self.assertIsNone(patterns.fair_value_gap(ind, 2))
+
+    def test_a_gap_traded_through_is_no_longer_open(self):
+        """
+        Consumed means price traded through the FAR edge. A gap price merely
+        poked into is still open — which is the whole basis of the breakaway
+        trade, where the source wants it left partially open.
+        """
+        shape = [(10, 11, 9, 10), (11, 16, 11, 15), (16, 18, 14, 17)]
+        poked = Indicators(bars(shape + [(17, 17, 12, 16)]))
+        through = Indicators(bars(shape + [(17, 17, 10, 11)]))
+
+        self.assertEqual(len(patterns.open_gaps(poked, 3)), 1)
+        self.assertEqual(patterns.open_gaps(through, 3), [])
+
+    # -- order blocks ------------------------------------------------------
+
+    def test_an_order_block_is_the_whole_consecutive_run(self):
+        """
+        Not the last down-close candle — every consecutive one, anchored on the
+        highest open. Lecture 7 is explicit and it is the difference between the
+        level the algorithm references and a level several handles below it.
+        """
+        ind = Indicators(
+            bars([
+                (30, 30, 28, 28),   # down-close
+                (28, 28, 26, 26),   # down-close
+                (26, 27, 25, 25),   # down-close — the run
+                (25, 40, 25, 39),   # the impulse away
+            ])
+        )
+
+        block = patterns.order_block(ind, 3, 'bullish')
+
+        self.assertIsNotNone(block)
+        self.assertEqual((block.start, block.end), (0, 2))
+        self.assertEqual(block.anchor, 30.0)
+
+    def test_a_block_with_no_impulse_away_is_not_a_block(self):
+        """An order block is never an island unto itself."""
+        ind = Indicators(bars([(30, 30, 28, 28), (28, 28, 26, 26), (26, 27, 25, 25)]))
+        self.assertIsNone(patterns.order_block(ind, 2, 'bullish'))
+
+    # -- sweeps ------------------------------------------------------------
+
+    def test_a_sweep_needs_price_to_close_back_inside(self):
+        """
+        Through the level and back is a sweep; through the level and onward is a
+        break. Every reversal strategy in the vault says the same thing about
+        the second one — the idea is dead, do not fade it.
+        """
+        # Long enough for ATR(14) to be warm, with one unambiguous swing high
+        # at bar 15 and three confirming bars either side of it.
+        base = [(10, 11, 9, 10)] * 12
+        base += [(10, 12, 9, 11), (11, 14, 10, 13), (13, 16, 12, 15)]
+        base += [(15, 20, 14, 16)]                      # the swing high, at 20
+        base += [(16, 17, 14, 15), (15, 16, 13, 14), (14, 15, 12, 13)]
+
+        rejected = Indicators(bars(base + [(13, 22, 13, 14)]))   # through 20, closed back under
+        broke = Indicators(bars(base + [(13, 22, 13, 21.5)]))    # through 20, closed above
+
+        last = len(base)
+        swept = patterns.sweep(rejected, last)
+        self.assertIsNotNone(swept)
+        self.assertEqual(swept.side, 'buy')
+        self.assertEqual(swept.level, 20)
+        self.assertIsNone(patterns.sweep(broke, last))
+
+    # -- displacement ------------------------------------------------------
+
+    def test_a_wide_indecisive_candle_is_not_displacement(self):
+        """
+        Both halves of "large decisive candles" are tested. A bar with a huge
+        range that closed mid-range is a fight, not displacement, and
+        displacement is the gate on every trade in the AwakeFX method.
+        """
+        preamble = [(100, 101, 99, 100)] * 30
+
+        decisive = Indicators(bars(preamble + [(100, 112, 100, 111)]))
+        indecisive = Indicators(bars(preamble + [(100, 112, 88, 101)]))
+
+        self.assertIsNotNone(patterns.displacement(decisive, 30))
+        self.assertIsNone(patterns.displacement(indecisive, 30))
+
+    # -- volume imbalance --------------------------------------------------
+
+    def test_a_volume_imbalance_reads_bodies_and_ignores_wicks(self):
+        """
+        Lecture 16's definition, and two parts of it are counter-intuitive: the
+        candles' directions are irrelevant, and an overlapping wick does not
+        negate it.
+        """
+        overlapping_wicks = Indicators(bars([(10, 12, 9, 11), (13, 15, 10, 14)]))
+        touching_bodies = Indicators(bars([(10, 12, 9, 11), (11, 15, 10, 14)]))
+
+        self.assertEqual(patterns.volume_imbalance(overlapping_wicks, 1), (11, 13))
+        self.assertIsNone(patterns.volume_imbalance(touching_bodies, 1))
+
+    # -- immediate rebalance ----------------------------------------------
+
+    def test_the_rebalance_must_happen_on_the_very_next_candle(self):
+        """
+        The one-candle validity window is what makes this mechanical. A
+        rebalance three bars later is a different event and does not carry the
+        meaning.
+        """
+        preamble = [(100, 101, 99, 100)] * 25
+        big = (100, 100, 90, 90)
+
+        immediate = Indicators(bars(preamble + [big, (90, 100, 90, 95)]))
+        late = Indicators(bars(preamble + [big, (90, 92, 89, 91), (91, 100, 90, 95)]))
+
+        self.assertEqual(patterns.immediate_rebalance(immediate, 26), 'bearish')
+        self.assertIsNone(patterns.immediate_rebalance(late, 27))
+
+    # -- regime and condition ---------------------------------------------
+
+    def test_ar1_recovers_a_known_coefficient(self):
+        rng = random.Random(11)
+        closes, previous = [100.0], 0.0
+        for _ in range(400):
+            shock = rng.gauss(0, 0.01)
+            current = -0.6 * previous + shock          # strongly mean reverting
+            closes.append(closes[-1] * math.exp(current))
+            previous = current
+
+        ind = Indicators(bars([(c, c, c, c) for c in closes]))
+        w, r2 = patterns.ar1(ind, len(closes) - 1, window=400)
+
+        self.assertLess(w, -0.3, 'a mean-reverting series should fit a negative coefficient')
+        self.assertGreater(r2, 0.1)
+        self.assertEqual(patterns.ar1_label(ind, len(closes) - 1, window=400), 'mean_reverting')
+
+    def test_white_noise_is_labelled_neutral(self):
+        """
+        The deadband and the R-squared floor, doing their job. A signed
+        coefficient explaining nothing is noise wearing a regime name, and it is
+        exactly what a model will narrate as a confident call.
+        """
+        rng = random.Random(3)
+        closes = [100.0]
+        for _ in range(400):
+            closes.append(closes[-1] * math.exp(rng.gauss(0, 0.01)))
+
+        ind = Indicators(bars([(c, c, c, c) for c in closes]))
+        self.assertEqual(patterns.ar1_label(ind, len(closes) - 1, window=400), 'neutral')
+
+    def test_no_clear_condition_is_the_common_answer_on_noise(self):
+        """
+        Forcing a three-way classification when the honest answer is "unclear"
+        is how bad trades get manufactured. On random data the classifier should
+        mostly refuse.
+        """
+        rng = random.Random(7)
+        candles = []
+        price = 100.0
+        for i in range(400):
+            price *= math.exp(rng.gauss(0, 0.004))
+            candles.append({'time': i * 60_000, 'open': price, 'high': price * 1.002,
+                            'low': price * 0.998, 'close': price, 'volume': 10})
+
+        ind = Indicators(candles)
+        unclear = sum(1 for i in range(200, 400) if patterns.condition(ind, i) == 'no_clear_condition')
+
+        self.assertGreater(unclear, 100, 'the classifier is finding structure in noise')
+
+    # -- the property that makes all of it usable --------------------------
+
+    def test_no_detector_can_see_the_future(self):
+        """
+        The no-look-ahead guarantee, for the pattern layer.
+
+        Every detector is run over a full history and over a truncated copy, and
+        the answers at the shared indices must be identical. A detector that
+        reached forward would make every strategy above it look better than it
+        is, and would look completely normal doing so.
+        """
+        rng = random.Random(5)
+        candles = []
+        price = 100.0
+        for i in range(320):
+            open_ = price
+            price *= math.exp(rng.gauss(0, 0.01))
+            high = max(open_, price) * 1.003
+            low = min(open_, price) * 0.997
+            candles.append({'time': i * 60_000, 'open': open_, 'high': high,
+                            'low': low, 'close': price, 'volume': rng.randint(50, 150)})
+
+        full = Indicators(candles)
+        truncated = Indicators(candles[:260])
+
+        checks = {
+            'fair_value_gap': lambda ind, i: patterns.fair_value_gap(ind, i),
+            'displacement': lambda ind, i: patterns.displacement(ind, i),
+            'sweep': lambda ind, i: patterns.sweep(ind, i),
+            'structure_shift': lambda ind, i: patterns.structure_shift(ind, i),
+            'volume_imbalance': lambda ind, i: patterns.volume_imbalance(ind, i),
+            'immediate_rebalance': lambda ind, i: patterns.immediate_rebalance(ind, i),
+            'relative_equal_highs': lambda ind, i: patterns.relative_equal_highs(ind, i),
+            'order_block_bull': lambda ind, i: patterns.order_block(ind, i, 'bullish'),
+            'condition': lambda ind, i: patterns.condition(ind, i),
+            'ar1_label': lambda ind, i: patterns.ar1_label(ind, i),
+        }
+
+        for name, read in checks.items():
+            for i in range(210, 260):
+                self.assertEqual(read(full, i), read(truncated, i), f'{name} reached forward at bar {i}')
+
+
+class TestVaultSystems(unittest.TestCase):
+    """The executable strategies, and the rules they are not allowed to break."""
+
+    @staticmethod
+    def _noisy(n=900, seed=13):
+        rng = random.Random(seed)
+        candles = []
+        price = 100.0
+        for i in range(n):
+            open_ = price
+            price *= math.exp(rng.gauss(0, 0.012))
+            high = max(open_, price) * (1 + abs(rng.gauss(0, 0.004)))
+            low = min(open_, price) * (1 - abs(rng.gauss(0, 0.004)))
+            candles.append({'time': i * 900_000, 'open': open_, 'high': high,
+                            'low': low, 'close': price, 'volume': rng.randint(50, 150)})
+        return candles
+
+    def test_every_system_has_a_document_to_be_scored_against(self):
+        """
+        `setup_tag` is the only link between an executable system and the
+        markdown document it is the code form of, so it has to resolve to
+        exactly one.
+
+        Matching no document makes a backtest an orphan — replayable, never
+        attributed. Matching *two* is worse and much harder to notice: the
+        matcher is substring-based in both directions, so a document tagged
+        `pullback` silently swallows every other pullback strategy's results and
+        both documents report a verdict computed from the other's trades.
+        """
+        documents = strategies_mod.load_strategies(
+            Path(__file__).resolve().parent.parent / 'brain-data' / 'strategies'
+        )
+        if not documents:
+            self.skipTest('no strategy documents on this checkout')
+
+        for name, system in systems_mod.SYSTEMS.items():
+            trade = make_trade(name, setup=system.setup_tag)
+            matched = [d.name for d in documents if strategies_mod.matches(d, trade)]
+            self.assertEqual(
+                len(matched), 1,
+                f'system "{name}" tagged {system.setup_tag!r} matches {matched or "no documents"}',
+            )
+
+    def test_no_system_returns_a_stop_the_engine_would_refuse(self):
+        """
+        The live account refuses any stop closer than MIN_STOP_ATR — note 22 §4,
+        "inside normal noise". Replay has to refuse what the account refuses, or
+        the backtest is measuring a system that cannot trade.
+        """
+        candles = self._noisy()
+        ind = Indicators(candles)
+
+        for name, system in systems_mod.SYSTEMS.items():
+            for i in range(system.warmup, len(candles)):
+                signal = system.signal(ind, i)
+                if signal is None:
+                    continue
+                atr = ind.atr(14)[i]
+                distance = abs(ind.closes[i] - signal.stop)
+                self.assertGreaterEqual(
+                    distance, systems_mod.MIN_STOP_ATR * atr - 1e-9,
+                    f'{name} returned a {distance / atr:.2f} ATR stop at bar {i}',
+                )
+
+    def test_no_system_returns_a_stop_on_the_wrong_side(self):
+        """
+        A long whose stop sits above the close is not a tight stop, it is a
+        sign error — and the engine would open it and close it immediately.
+        """
+        candles = self._noisy(seed=29)
+        ind = Indicators(candles)
+
+        for name, system in systems_mod.SYSTEMS.items():
+            for i in range(system.warmup, len(candles)):
+                signal = system.signal(ind, i)
+                if signal is None:
+                    continue
+                close = ind.closes[i]
+                if signal.direction == 'long':
+                    self.assertLess(signal.stop, close, f'{name} long stop above the close at {i}')
+                    self.assertGreater(signal.target, close, f'{name} long target below the close at {i}')
+                else:
+                    self.assertGreater(signal.stop, close, f'{name} short stop below the close at {i}')
+                    self.assertLess(signal.target, close, f'{name} short target above the close at {i}')
+
+    def test_no_system_can_see_the_future(self):
+        """
+        Same guarantee as the pattern layer, at the level that actually places
+        trades. Truncating the history must not change a signal that was already
+        decided.
+        """
+        candles = self._noisy(seed=41)
+        full = Indicators(candles)
+        truncated = Indicators(candles[:700])
+
+        for name, system in systems_mod.SYSTEMS.items():
+            for i in range(max(system.warmup, 650), 700):
+                a, b = system.signal(full, i), system.signal(truncated, i)
+                self.assertEqual(a, b, f'{name} reached forward at bar {i}')
 
 
 if __name__ == '__main__':

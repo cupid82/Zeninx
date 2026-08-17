@@ -512,22 +512,35 @@ page; this mode does one thing. The dials are drawn before the model is asked an
 whether or not it answers: what the strategies scored is a fact, and it should not be hidden
 behind a 4B model thinking for a minute, or behind Ollama being off.
 
-The dials are empty. `DIAL_STRATEGIES` in [brain/dials.py](brain/dials.py) is an empty registry,
-and nothing in this repo puts anything in it — the strategies are yours to add. Until they are
-there the needles are not drawn at all and the page says so, which is deliberate: a needle
-resting on **Neutral** is a market opinion, and showing one when no strategy has run would be a
-reading nobody took. The same holds in the prompt, so the model reports "nothing has been read"
-rather than describing the dials as balanced.
+**16 strategies in 8 groups**, all reading the vault: Trend (EMA stack, 200 EMA, ADX/DMI),
+Structure (last break of structure, premium/discount position in the range), Liquidity (sweeps,
+which pool of relative equals is nearer), Imbalance (unfilled fair value gaps above versus below,
+immediate rebalance, volume imbalance), Order blocks, Value (the VWAP condition and side),
+Momentum, and Regime (the AR(1) label).
 
-Adding one is a single entry — a function that gets the indicators and a bar index and returns
-`Vote('buy' | 'sell' | 'neutral')`. The full shape is in the module docstring. This is a third
-kind of strategy and the distinction is the point:
+The empty case is still handled as a first-class state, because it is still reachable — every
+strategy can abstain on the same bar. A needle resting on **Neutral** is a market opinion, and
+showing one when nothing has read would be a reading nobody took. Abstention is kept out of the
+average rather than counted as Neutral: "no view" and "the view is neutral" are different
+readings, and averaging the first into the second is how a dial ends up confident about a chart
+nobody could read. The `no_clear_condition` state does exactly this and it is the most common
+answer on most charts, which is correct.
+
+Adding another is a single entry — a function that gets the indicators and a bar index and
+returns `Vote('buy' | 'sell' | 'neutral')`. The full shape is in the module docstring. This is a
+third kind of strategy and the distinction is the point:
 
 | | returns | asked |
 | --- | --- | --- |
 | [brain/strategies.py](brain/strategies.py) | nothing — it is prose | scored against what the model tagged |
 | [brain/systems.py](brain/systems.py) | a direction **and levels** | only on bars where it triggers |
 | [brain/dials.py](brain/dials.py) | a direction, nothing else | on every bar, always |
+
+All three now hold the same strategies in their three forms: 33 documents, 13 executable
+systems, 16 dial reads. What they are built from is [brain/patterns.py](brain/patterns.py) — the
+vault's shapes as causal detectors — and the reduction is lossy in one direction on purpose. A
+dial pointing at Buy is not a setup and does not become one by pointing harder; the tradeable
+form, with the levels and the gates, is the system.
 
 A breakout system is silent on 99% of bars and that is correct. A dial that is silent on 99% of
 bars is broken — so they are separate registries, and a strategy written for one does not mean

@@ -4,7 +4,7 @@ title: Trend Pullback to the 20 EMA
 source: Built-in example — has an executable twin in brain/systems.py
 markets: [XAUUSD, BTCUSD, ETHUSD]
 timeframes: [15m, 1h]
-setup_tags: [trend-pullback, pullback, ema-pullback]
+setup_tags: [trend-pullback, ema-pullback]
 tags: [continuation, trend]
 ---
 

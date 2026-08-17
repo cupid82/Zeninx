@@ -4,7 +4,7 @@ title: Valid Pullbacks — the three types
 source: SMC video notes — The Pullback Mastery Guide
 markets: [EURUSD, XAUUSD, BTCUSD]
 timeframes: [1h, 15m]
-setup_tags: [pullback, valid-pullback, corrective-pullback]
+setup_tags: [valid-pullback, corrective-pullback, sweeping-pullback]
 tags: [continuation, structure, smc]
 ---
 

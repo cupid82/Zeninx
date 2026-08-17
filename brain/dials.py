@@ -23,16 +23,23 @@ says nothing 99% of the time is a broken dial. The two answer different
 questions and a strategy written for one does not mean the same thing in the
 other.
 
-THE REGISTRY BELOW IS EMPTY ON PURPOSE.
+WHAT IS REGISTERED HERE. The reads that the vault's strategies are built out
+of, each reduced to the one question a dial is allowed to ask. A dial cannot
+say "wait for the retest" or "stop below the block" — it says buy, sell or
+neutral, and the needle is the average.
 
-Nothing is invented here. `DIAL_STRATEGIES` is empty until real strategies are
-added to it, and every layer above — the service, the Node route, the page —
-handles that emptiness as a first-class state: the needle does not sit at
-Neutral pretending to have read something, it reports that it has nothing to
-read. A dial that reads zero strategies and shows "Neutral" is worse than no
-dial at all, because Neutral is itself a market opinion.
+That reduction is lossy on purpose and it is worth being clear about what is
+lost: `systems.py` holds the tradeable form of these ideas, with the levels and
+the gates. A dial pointing at Buy is not a setup and does not become one by
+pointing harder.
 
-Adding one, when the strategies arrive, is a single entry:
+Every reading is still allowed to abstain. `None` means the strategy looked and
+had no opinion, and it is kept out of the average rather than counted as
+Neutral — "no view" and "the view is neutral" are different readings, and
+averaging the first into the second is how a dial ends up confident about a
+chart nobody could read.
+
+Adding another is a single entry:
 
     def _my_read(ind: Indicators, i: int) -> Vote | None:
         fast, slow = ind.ema(20)[i], ind.ema(50)[i]
@@ -59,6 +66,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import patterns
 from .indicators import Indicators
 
 
@@ -101,7 +109,7 @@ class DialStrategy:
 
 
 # ---------------------------------------------------------------------------
-# The registry. Yours go here — see the module docstring.
+# The registry
 # ---------------------------------------------------------------------------
 
 DIAL_STRATEGIES: dict[str, DialStrategy] = {}
@@ -113,6 +121,262 @@ def register(strategy: DialStrategy) -> DialStrategy:
         raise KeyError(f'a dial strategy called "{strategy.name}" is already registered')
     DIAL_STRATEGIES[strategy.name] = strategy
     return strategy
+
+
+def _add(name: str, group: str, description: str, warmup: int):
+    """Decorator form, so a read and its registration stay in one place."""
+
+    def wrap(read):
+        register(DialStrategy(name=name, group=group, description=description,
+                              warmup=warmup, read=read))
+        return read
+
+    return wrap
+
+
+# -- Trend ------------------------------------------------------------------
+
+
+@_add('ema-stack', 'Trend', '20 EMA against the 50.', 60)
+def _ema_stack(ind: Indicators, i: int) -> Vote | None:
+    fast, slow = ind.ema(20)[i], ind.ema(50)[i]
+    if fast is None or slow is None:
+        return None
+    if fast == slow:
+        return Vote('neutral', 'stacked flat')
+    up = fast > slow
+    return Vote('buy' if up else 'sell', f'20 EMA {"over" if up else "under"} the 50')
+
+
+@_add('ema-200', 'Trend', 'Price against the 200 EMA.', 210)
+def _ema_200(ind: Indicators, i: int) -> Vote | None:
+    slow = ind.ema(200)[i]
+    if slow is None:
+        return None
+    close = ind.closes[i]
+    return Vote('buy' if close > slow else 'sell', f'price {"above" if close > slow else "below"} the 200 EMA')
+
+
+@_add('adx-direction', 'Trend', 'Directional movement, but only when ADX says there is a trend.', 40)
+def _adx_direction(ind: Indicators, i: int) -> Vote | None:
+    adx, pdi, mdi = (series[i] for series in ind.adx(14))
+    if None in (adx, pdi, mdi):
+        return None
+    # Below 20 this is a range and DMI is describing noise. Abstaining is
+    # honest; voting neutral would drag a real trend read toward the middle.
+    if adx < 20:
+        return None
+    return Vote('buy' if pdi > mdi else 'sell', f'ADX {adx:.0f}, {"+DI" if pdi > mdi else "-DI"} leading')
+
+
+# -- Structure --------------------------------------------------------------
+
+
+@_add('market-structure', 'Structure', 'The last break of structure, and whether it went with the trend.', 90)
+def _market_structure(ind: Indicators, i: int) -> Vote | None:
+    # A break is an event, and a dial is asked every bar — so walk back to the
+    # most recent one and report the state it left behind.
+    for j in range(i, max(0, i - 30), -1):
+        shift = patterns.structure_shift(ind, j)
+        if shift:
+            bullish = shift.startswith('bullish')
+            return Vote('buy' if bullish else 'sell', f'last break was a {shift.replace("-", " ")}')
+    return None
+
+
+@_add('range-position', 'Structure', 'Where price sits between the recent swing high and low.', 60)
+def _range_position(ind: Indicators, i: int) -> Vote | None:
+    high, low = ind.swing_high(i, span=3), ind.swing_low(i, span=3)
+    if high is None or low is None or high <= low:
+        return None
+    position = (ind.closes[i] - low) / (high - low)
+    if position > 0.66:
+        return Vote('sell', f'{position:.0%} of the range — premium')
+    if position < 0.34:
+        return Vote('buy', f'{position:.0%} of the range — discount')
+    return Vote('neutral', f'{position:.0%} of the range — equilibrium')
+
+
+# -- Liquidity --------------------------------------------------------------
+
+
+@_add('sweep', 'Liquidity', 'A pool taken and rejected in the last few bars.', 90)
+def _sweep(ind: Indicators, i: int) -> Vote | None:
+    swept = patterns.sweep(ind, i)
+    if swept is None:
+        return None
+    # A high taken and rejected points down, and the reverse. The direction is
+    # away from the side that was run.
+    down = swept.side == 'buy'
+    return Vote('sell' if down else 'buy',
+                f'{"buy" if down else "sell"} side swept at {swept.level:.2f}, {swept.depth_atr:.1f} ATR deep')
+
+
+@_add('equal-pools', 'Liquidity', 'Which pool of relative equals is nearer — that is the draw.', 90)
+def _equal_pools(ind: Indicators, i: int) -> Vote | None:
+    highs = patterns.relative_equal_highs(ind, i)
+    lows = patterns.relative_equal_lows(ind, i)
+    close = ind.closes[i]
+
+    if highs is None and lows is None:
+        return None
+    if highs is None:
+        return Vote('sell', f'only a sell-side pool, at {lows:.2f}')
+    if lows is None:
+        return Vote('buy', f'only a buy-side pool, at {highs:.2f}')
+
+    # Price is drawn to liquidity, so the nearer pool is the likelier draw.
+    up, down = abs(highs - close), abs(close - lows)
+    if up == down:
+        return Vote('neutral', 'pools equidistant')
+    return Vote('buy' if up < down else 'sell',
+                f'nearer pool is the {"buy" if up < down else "sell"} side')
+
+
+# -- Imbalance --------------------------------------------------------------
+
+
+@_add('open-gaps', 'Imbalance', 'Unfilled fair value gaps above versus below.', 90)
+def _open_gaps(ind: Indicators, i: int) -> Vote | None:
+    close = ind.closes[i]
+    gaps = patterns.open_gaps(ind, i, lookback=60)
+    if not gaps:
+        return None
+
+    above = sum(1 for g in gaps if g.low > close)
+    below = sum(1 for g in gaps if g.high < close)
+    if above == below:
+        return Vote('neutral', f'{above} above, {below} below')
+    # An unfilled gap is unfinished business and price tends toward it.
+    return Vote('buy' if above > below else 'sell', f'{above} gap(s) above, {below} below')
+
+
+@_add('rebalance', 'Imbalance', 'An oversized candle immediately rebalanced — a continuation tell.', 40)
+def _rebalance(ind: Indicators, i: int) -> Vote | None:
+    signal = patterns.immediate_rebalance(ind, i)
+    if signal is None:
+        return None
+    return Vote('sell' if signal == 'bearish' else 'buy', f'{signal} immediate rebalance')
+
+
+@_add('volume-imbalance', 'Imbalance', 'Two adjacent candles whose bodies do not touch.', 20)
+def _volume_imbalance(ind: Indicators, i: int) -> Vote | None:
+    band = patterns.volume_imbalance(ind, i)
+    if band is None:
+        return None
+    low, high = band
+    # The gap opens in the direction price is being delivered.
+    up = ind.closes[i] >= high
+    return Vote('buy' if up else 'sell', f'volume imbalance {low:.2f}-{high:.2f}')
+
+
+# -- Order blocks -----------------------------------------------------------
+
+
+@_add('order-block', 'Order blocks', 'The nearer validated order block, and which way it faces.', 90)
+def _order_block(ind: Indicators, i: int) -> Vote | None:
+    close = ind.closes[i]
+    bullish = patterns.order_block(ind, i, 'bullish')
+    bearish = patterns.order_block(ind, i, 'bearish')
+
+    if bullish is None and bearish is None:
+        return None
+    if bearish is None:
+        return Vote('buy', f'bullish block at {bullish.anchor:.2f}')
+    if bullish is None:
+        return Vote('sell', f'bearish block at {bearish.anchor:.2f}')
+
+    up, down = abs(close - bullish.anchor), abs(close - bearish.anchor)
+    if up == down:
+        return Vote('neutral', 'blocks equidistant')
+    return Vote('buy' if up < down else 'sell',
+                f'nearer block is {"bullish" if up < down else "bearish"}')
+
+
+# -- Value ------------------------------------------------------------------
+
+
+@_add('vwap-condition', 'Value', 'The value-area condition: discovery, balance, or unclear.', 150)
+def _vwap_condition(ind: Indicators, i: int) -> Vote | None:
+    state = patterns.condition(ind, i)
+    if state == 'discovery_up':
+        return Vote('buy', 'acceptance above value — discovery up')
+    if state == 'discovery_down':
+        return Vote('sell', 'acceptance below value — discovery down')
+    if state == 'balanced':
+        return Vote('neutral', 'rotating inside value — balanced')
+    # no_clear_condition is a real answer and the most common one. It is an
+    # abstention rather than a neutral vote, for the reason in the docstring.
+    return None
+
+
+@_add('vwap-side', 'Value', 'Price against rolling VWAP.', 150)
+def _vwap_side(ind: Indicators, i: int) -> Vote | None:
+    bands = patterns.vwap_bands(ind, i)
+    if bands is None:
+        return None
+    _, vwap, _ = bands
+    close = ind.closes[i]
+    if close == vwap:
+        return Vote('neutral', 'at VWAP')
+    return Vote('buy' if close > vwap else 'sell', f'{"above" if close > vwap else "below"} VWAP {vwap:.2f}')
+
+
+# -- Momentum ---------------------------------------------------------------
+
+
+@_add('rsi', 'Momentum', 'RSI(14) against its midline.', 30)
+def _rsi(ind: Indicators, i: int) -> Vote | None:
+    value = ind.rsi(14)[i]
+    if value is None:
+        return None
+    if value >= 70:
+        return Vote('sell', f'RSI {value:.0f} — overbought')
+    if value <= 30:
+        return Vote('buy', f'RSI {value:.0f} — oversold')
+    if 45 <= value <= 55:
+        return Vote('neutral', f'RSI {value:.0f}')
+    return Vote('buy' if value > 55 else 'sell', f'RSI {value:.0f}')
+
+
+@_add('momentum-20', 'Momentum', 'Close against where it was 20 bars ago.', 25)
+def _momentum_20(ind: Indicators, i: int) -> Vote | None:
+    if i < 20:
+        return None
+    then, now = ind.closes[i - 20], ind.closes[i]
+    if then <= 0:
+        return None
+    change = (now - then) / then
+    if abs(change) < 0.001:
+        return Vote('neutral', 'flat over 20 bars')
+    return Vote('buy' if change > 0 else 'sell', f'{change:+.2%} over 20 bars')
+
+
+# -- Regime -----------------------------------------------------------------
+
+
+@_add('ar1-regime', 'Regime', 'AR(1) on log returns: momentum, mean reverting, or neither.', 150)
+def _ar1_regime(ind: Indicators, i: int) -> Vote | None:
+    """
+    The regime read decides which *family* of setup applies, so it votes with
+    the trend under momentum and against it under mean reversion.
+
+    A neutral label is an abstention. The whole point of the deadband and the
+    R-squared floor is that a signed coefficient explaining nothing is noise
+    wearing a regime name, and it should not reach the needle at all.
+    """
+    label = patterns.ar1_label(ind, i)
+    if label == 'neutral':
+        return None
+
+    fast, slow = ind.ema(20)[i], ind.ema(50)[i]
+    if fast is None or slow is None:
+        return None
+
+    trending_up = fast > slow
+    if label == 'momentum':
+        return Vote('buy' if trending_up else 'sell', 'momentum regime — with the trend')
+    return Vote('sell' if trending_up else 'buy', 'mean-reverting regime — against the trend')
 
 
 def listing() -> list[dict]:

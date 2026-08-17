@@ -95,6 +95,67 @@ Every command takes `--json`.
 
 ---
 
+## The strategies, in code
+
+[patterns.py](brain/patterns.py) is the layer the vault's methods are actually built out of.
+Every strategy in the notes is assembled from about ten shapes — a fair value gap, an order
+block, a sweep, displacement, a shift in market structure, a volume imbalance, an immediate
+rebalance, relative equals, a low volume node, the VWAP value area — and none of them existed as
+code. `systems.py` and `dials.py` are written on top of it rather than each re-deriving what an
+order block is.
+
+**The undefined values are the point.** The sources are rigorous about what they never
+quantified, and those gaps are load-bearing: "displacement" gates every trade in the AwakeFX
+method and is never given a number in eight lessons; ICT declines to define "relative equal" at
+all — *"I'm not going to tell you that"*. Filling those in silently would be the worst outcome
+available, because the strategy would look mechanical while resting on a number nobody stated.
+So each is a module constant with the reasoning attached, and it is documented as **ours** rather
+than the source's:
+
+```python
+DISPLACEMENT_ATR = 1.5      # "1-3 large decisive candles" — never quantified
+EQUAL_TOLERANCE_ATR = 0.15  # ICT: "I'm not going to tell you that"
+REBALANCE_SIZE_MULTIPLE = 1.8  # "larger than the surrounding ranges"
+```
+
+Change one and every strategy built on it changes its mind consistently. A backtest that is
+sensitive to the change has told you the edge was in the constant, not in the method.
+
+**What is deliberately absent.** Absorption and the confirmation half of the low volume node need
+the aggressor side of every print — delta by price, CVD, footprint, passive orders reloading on a
+heatmap. That is tick data with a buy/sell tag, and this app has OHLCV candles.
+`low_volume_nodes` finds the *location* honestly and stops there. The opening-range,
+first-presentation, power-three and macro-window strategies need an RTH session clock and a
+settlement price, and this package replays crypto, forex and futures from one candle array with
+no calendar. Coding any of them from candles would produce something that runs and means nothing.
+
+Two guarantees are tested rather than trusted: no detector and no system can see the future
+(every one is run over a full history and a truncated copy, and the answers at shared indices
+must match), and no system may return a stop the live account would refuse.
+
+### The one that surprised me
+
+Every system loses money on 15-minute BTC once costs are charged — including the two baselines
+that shipped before any of this. At **zero cost they are roughly break-even**; with the engine's
+5bp commission and 2bp slippage they run −0.16R to −0.63R per trade. The drag is not incidental,
+it is the whole result:
+
+| | with costs | zero cost | drag |
+| --- | --- | --- | --- |
+| trend-pullback | −0.314R | −0.020R | −0.294R |
+| sweep-reversal | −0.230R | +0.000R | −0.230R |
+| ob-continuation | −0.160R | +0.036R | −0.196R |
+| immediate-rebalance | −0.252R | +0.031R | −0.283R |
+
+The arithmetic is unremarkable once you look: risking 1% with a ~1.5 ATR stop on a series whose
+ATR is ~0.3% of price puts the position at roughly 2× the balance, so 7bp round-trip is ~0.2R
+before the idea has done anything. This is the note the vault's own material keeps making — four
+of seven videos flag that ignoring costs flips profitable systems negative — arriving on
+schedule.
+
+The same systems on daily candles go positive on 7 to 34 trades, which is not evidence of
+anything and the brain's own verdict says so. Turnover is the variable.
+
 ## Adding strategies
 
 Write markdown into `brain-data/strategies/`. There is a filled-in example at
@@ -163,7 +224,9 @@ each one.
 | [mistakes.py](brain/mistakes.py) | the detectors and what each becomes |
 | [rules.py](brain/rules.py) | propose → promote → retire |
 | [strategies.py](brain/strategies.py) | parse documents, attach trades, score |
-| [dials.py](brain/dials.py) | one bar, many opinions, averaged into a needle — **empty registry** |
+| [patterns.py](brain/patterns.py) | the vault's shapes as causal detectors — FVG, order block, sweep, displacement, structure shift, volume imbalance, immediate rebalance, LVN, VWAP value area, AR(1) |
+| [systems.py](brain/systems.py) | 13 executable strategies, replayable |
+| [dials.py](brain/dials.py) | one bar, many opinions, averaged into a needle — 16 strategies in 8 groups |
 | [retrieval.py](brain/retrieval.py) | BM25, so the right lesson surfaces |
 | [reflect.py](brain/reflect.py) | one learning cycle |
 | [brief.py](brain/brief.py) | the block the model reads |
