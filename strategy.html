@@ -13,9 +13,38 @@
       <a class="back" href="index.html">← Chart</a>
     </nav>
 
-    <main class="mode-body"></main>
+    <main class="mode-body strategy">
+      <div class="toolbar">
+        <div class="tb-group">
+          <input type="search" id="filter" placeholder="filter strategies…" autocomplete="off" />
+        </div>
+        <span class="strat-count" id="count"></span>
+        <span id="status" data-state="idle">local</span>
+      </div>
+
+      <div class="strat-split">
+        <!-- The list is names and nothing else. Everything a strategy says
+             lives inside it, which is the point of opening one. -->
+        <aside class="strat-list" id="list">
+          <p class="strat-empty">loading…</p>
+        </aside>
+
+        <section class="strat-detail" id="detail">
+          <div class="strat-placeholder">
+            <h2>The playbook</h2>
+            <p>
+              Every strategy is one markdown document in <code>brain-data/strategies/</code>.
+              The same file is what the brain parses to attach real trades to a strategy and
+              score it, so what you read here and what gets measured are the same thing.
+            </p>
+            <p>Pick one on the left. Qwen reads whichever is open.</p>
+          </div>
+        </section>
+      </div>
+    </main>
   </div>
 
   <script src="modes.js"></script>
+  <script src="strategy.js"></script>
 </body>
 </html>

@@ -1969,3 +1969,380 @@ body.dragging iframe {
   color: var(--muted);
   font-style: italic;
 }
+
+/* ---- Strategy mode: names on the left, the whole document on the right ---- */
+
+.mode-body.strategy {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.mode-body.strategy .toolbar input[type='search'] {
+  width: 240px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.mode-body.strategy .toolbar input[type='search']:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.strat-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.mode-body.strategy #status {
+  margin-left: 10px;
+}
+
+.strat-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* ---- the list: names, nothing else ---- */
+
+.strat-list {
+  flex: 0 0 258px;
+  overflow-y: auto;
+  padding: 10px 8px 24px;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.strat-group + .strat-group {
+  margin-top: 16px;
+}
+
+.strat-group-name {
+  margin: 0 0 4px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.strat-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.strat-item:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.strat-item.current {
+  background: var(--bubble-user);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.strat-item-name {
+  min-width: 0;
+}
+
+.strat-item-record {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+/* ---- the document ---- */
+
+.strat-detail {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 26px 30px 60px;
+}
+
+.strat-doc {
+  max-width: 760px;
+}
+
+.strat-head h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.strat-source {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.strat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 11px;
+}
+
+.strat-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.strat-record {
+  margin: 16px 0 0;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.strat-record.none {
+  color: var(--muted);
+}
+
+.strat-section {
+  margin-top: 26px;
+}
+
+.strat-section h3 {
+  margin: 0 0 8px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.strat-section p,
+.strat-section li {
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--text);
+}
+
+.strat-section p {
+  margin: 0 0 10px;
+}
+
+.strat-section ul,
+.strat-section ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.strat-section li {
+  margin-bottom: 4px;
+}
+
+.strat-section blockquote {
+  margin: 0 0 10px;
+  padding: 2px 0 2px 13px;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+}
+
+.strat-section code,
+.strat-placeholder code,
+.strat-record code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+}
+
+.strat-table-wrap {
+  overflow-x: auto;
+  margin: 0 0 12px;
+}
+
+.strat-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.strat-table th,
+.strat-table td {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.strat-table th {
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* ---- the qwen panel ---- */
+
+.strat-ask {
+  margin-top: 34px;
+  padding-top: 22px;
+  border-top: 1px solid var(--border);
+}
+
+.strat-ask h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.strat-ask-note {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.strat-ask-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.strat-preset {
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.strat-preset:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.strat-ask-form {
+  display: flex;
+  gap: 6px;
+}
+
+.strat-ask-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.strat-ask-form input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.strat-ask-form button {
+  padding: 7px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bubble-user);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.strat-answer:not(:empty) {
+  margin-top: 16px;
+}
+
+.strat-question {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--bubble-user);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.strat-answer-body p,
+.strat-answer-body li {
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--text);
+}
+
+.strat-answer-body p {
+  margin: 0 0 10px;
+}
+
+.strat-answer-body ul,
+.strat-answer-body ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.strat-answer-body .thinking {
+  color: var(--muted);
+  font-style: italic;
+  font-size: 13px;
+}
+
+.strat-error {
+  color: var(--down);
+}
+
+/* ---- empties ---- */
+
+.strat-empty {
+  padding: 12px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.strat-placeholder {
+  max-width: 520px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.62;
+}
+
+.strat-placeholder h2 {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+}

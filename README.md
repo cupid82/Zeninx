@@ -117,7 +117,7 @@ the first installed model. The header shows whichever it actually resolved.
 ## Modes
 
 The **Open** button in the chat header leads to [page.html](page.html), a rail of modes.
-Auto, Dials and Resources are built; Strategy and Memory are empty pages waiting for content.
+Auto, Strategy, Dials and Resources are built; Memory is an empty page waiting for content.
 The rail itself lives in [modes.js](modes.js) — add a mode by adding a line there and an html
 file.
 
@@ -432,6 +432,72 @@ COMEX futures (`GC=F`) while the spot quote still comes from `api.gold-api.com`.
 basis of a few dollars over spot. The chart read says so explicitly and tells the model to measure
 levels only against the candles, because the gap between the two is not a move.
 
+### Strategy mode
+
+[strategy.html](strategy.html) is the playbook: names on the left, the whole document on the
+right, and Qwen underneath whichever one is open.
+
+**The list is names and nothing else.** That is the point — a one-line gloss beside twenty
+names is how you end up trading something you never read. Open one and you get all of it: idea,
+context, entry, stop, target, invalidation, the timeframes it applies to, and two sections most
+strategy write-ups leave out.
+
+**The documents are `brain-data/strategies/*.md`** — the same files
+[brain/strategies.py](brain/strategies.py) already parsed. Nothing new was invented to hold
+them, which is what makes a strategy here the same object the brain scores: the model writes a
+`setup_tag` on every trade it opens, and that string is the only link between a document in a
+folder and a result in the journal. The panel shows each one's record, or says plainly that
+nothing has been traded under it yet.
+
+[strategies.js](strategies.js) re-implements the parse rather than proxying
+`/api/brain/strategies`, because the brain is Python, it is optional, and it can be down — a
+mode whose entire content vanishes because an interpreter failed to start is a broken mode. The
+documents always render; the brain's verdict is merged in when it happens to be up. The
+frontmatter grammar is kept byte-identical to the Python side, since two parsers disagreeing
+about what a document says would mean the page and the score describe different strategies.
+
+**31 documents, written from the vault** at `Trading video to train/Summary of yt videios`,
+grouped by who taught them: ICT's 2024 mentorship (11), the Order Flow Bootcamp (4), the PD
+array series (4), SMC video notes (4), the VWAP value-area material (3), AwakeFX (2), and two
+doctrine documents that gate everything under them — the no-trade conditions and the risk and
+management rules.
+
+Two sections in every document earn their place:
+
+- **Not defined** — what the source never gave a rule for. "Displacement" is the gate on every
+  trade in one method and is never quantified anywhere in eight lessons; "significant delta" is
+  the whole signal in another and is judged by eye. These are the parameters you have to choose
+  yourself, and a document that silently filled them in would be lying about its own source.
+- **Conflicts** — where a source contradicts itself. One series anchors its fib from the
+  absolute high in lesson 5 and explicitly *not* from the absolute high in lesson 3, and those
+  select different entries on the same chart.
+
+**Qwen gets the open document and nothing else.** Three messages per press, no transcript
+carried between strategies — the same rule Dials mode follows, for the same reason: a
+conversation that remembers the last strategy will answer about this one using the last one's
+stop rule, and sound completely confident doing it.
+
+The instruction that matters is that **the document is the authority**. A 4B model has read a
+great deal of generic trading content and will pattern-match "order block" onto whatever it saw
+most often — which is exactly the failure these notes exist to prevent, since half the terms
+mean something different here than they do in the average video. It is told to say plainly when
+the document does not cover something rather than fill the gap. Asked for a delta threshold and
+a win rate that the absorption document does not contain, it answered:
+
+```
+The STRATEGY DOCUMENT does not say anything about an exact numeric delta threshold for
+significant absorption, nor does it mention any win rate for this strategy.
+```
+
+Four presets — *Teach me this*, *How do I spot it?*, *When does it fail?*, *Quiz me* — plus free
+text. A press takes about 20 seconds on qwen3:4b.
+
+Add a strategy by dropping a markdown file in the folder, or scaffolding one:
+
+```bash
+python -m brain new "your strategy name"
+```
+
 ### Dials mode
 
 [dials.html](dials.html) is the selected chart on top and a set of TradingView-style needles
@@ -499,6 +565,8 @@ is the selection, and changing it clears any reading on screen.
 | [page.html](page.html) | Mode landing page |
 | [modes.js](modes.js) | The four-mode rail, shared by every mode page |
 | [auto.html](auto.html) / [auto.js](auto.js) | Auto mode: toolbar, chart, feed, account, journal |
+| [strategy.html](strategy.html) / [strategy.js](strategy.js) | Strategy mode: the playbook, and Qwen reading it with you |
+| [strategies.js](strategies.js) | The strategy documents, parsed — same format the brain uses |
 | [dials.html](dials.html) / [dials.js](dials.js) | Dials mode: selected chart, needles under it, one Summarize button |
 | [tradechart.js](tradechart.js) | Our own candles, so entry / stop / target can be drawn on them |
 | [session.js](session.js) | The Autotrade session — the only thing that may wake Qwen |

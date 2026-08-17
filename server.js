@@ -16,6 +16,7 @@ const session = require('./session');
 const paper = require('./paper');
 const drawings = require('./drawings');
 const knowledge = require('./knowledge');
+const strategies = require('./strategies');
 const brain = require('./brain');
 
 const PORT = process.env.PORT || 3000;
@@ -465,6 +466,66 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ...knowledge.status(),
         results: q ? knowledge.search(q, Number(url.searchParams.get('limit')) || 3) : [],
+      });
+      return;
+    }
+
+    // /api/strategies — the strategy library Strategy mode renders.
+    //
+    // Node reads the markdown itself rather than proxying the brain, because
+    // the brain is optional and a mode that empties itself when an interpreter
+    // fails to start is a broken mode. The documents always render; the brain's
+    // verdict on each is merged in only if it happens to be up.
+    if (urlPath === '/api/strategies') {
+      const name = url.searchParams.get('name');
+
+      if (name) {
+        const strategy = await strategies.get(name);
+        if (!strategy) {
+          sendJson(res, 404, { error: `no strategy called "${name}"` });
+          return;
+        }
+        // `prompt` is built here so every caller asks the model about a
+        // strategy in the same shape — the page does not get to invent its
+        // own framing of what a document says.
+        sendJson(res, 200, { strategy, prompt: strategies.asPrompt(strategy) });
+        return;
+      }
+
+      const library = await strategies.all();
+
+      // Scores, when the brain is running. A missing verdict is normal and not
+      // an error: a strategy nobody has traded yet has nothing to report.
+      let verdicts = {};
+      try {
+        const scored = await brain.get('/strategies');
+        for (const row of scored?.strategies || []) {
+          if (row?.name) verdicts[row.name] = row.verdict || null;
+        }
+      } catch {
+        verdicts = {};
+      }
+
+      sendJson(res, 200, {
+        ok: library.ok,
+        dir: library.dir,
+        ...(library.error ? { error: library.error } : {}),
+        count: library.strategies.length,
+        // The list is deliberately light — names, metadata and the section
+        // headings. Twenty full documents is a megabyte the page does not need
+        // until something is actually clicked.
+        strategies: library.strategies.map((s) => ({
+          name: s.name,
+          file: s.file,
+          title: s.title,
+          source: s.source,
+          markets: s.markets,
+          timeframes: s.timeframes,
+          tags: s.tags,
+          setup_tags: s.setup_tags,
+          headings: s.sections.map((section) => section.heading),
+          verdict: verdicts[s.name] || null,
+        })),
       });
       return;
     }
