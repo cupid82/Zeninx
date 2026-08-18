@@ -156,6 +156,36 @@ schedule.
 The same systems on daily candles go positive on 7 to 34 trades, which is not evidence of
 anything and the brain's own verdict says so. Turnover is the variable.
 
+### And the permutation test
+
+100 shuffles per system, 8,000 bars of BTCUSD 15m, costs charged. The question is not "did it
+make money" — none of them did — it is **does this need the real order of the market at all**.
+
+| system | real | shuffled mean | percentile | p |
+| --- | --- | --- | --- | --- |
+| turtle-soup | −13.3R | −45.8R | 96.0 | **0.050** |
+| immediate-rebalance | −26.4R | −38.0R | 75.0 | 0.257 |
+| ob-continuation | −12.3R | −15.4R | 60.0 | 0.406 |
+| sweep-reversal | −9.5R | −1.5R | 8.0 | 0.921 |
+| trend-pullback | −53.0R | −27.6R | 3.0 | 0.970 |
+
+**Nothing here is tradeable and turtle-soup is not an exception.** It clears the gate on the
+narrowest possible margin — p is exactly at the threshold, and at 100 permutations the
+resolution is `(1+count)/(1+N)`, so that is four shuffles beating it and one more would have
+failed it. Five systems were tested at α=0.05, which puts the chance of at least one false
+positive near 23%; one pass at exactly 0.05 is about what testing five things buys you. Re-run
+it at 1,000+ permutations before treating it as anything.
+
+What the pass *would* mean if it survived that is narrow and worth stating precisely: turtle
+soup loses less on the real market than on shuffled copies of it, so it is reacting to genuine
+serial structure. It is still losing. Detecting something real and having an edge are different
+claims, and only the second one pays.
+
+The two at the bottom are the more interesting rows. `trend-pullback` and `sweep-reversal` do
+*worse* on the real market than on shuffled ones — 3rd and 8th percentile. That is not noise
+around zero, it is a hint they are systematically on the wrong side of real structure, which is
+a different and more fixable problem than having no edge.
+
 ## Adding strategies
 
 Write markdown into `brain-data/strategies/`. There is a filled-in example at
