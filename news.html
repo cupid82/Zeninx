@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>News</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <nav class="modes">
+      <a class="back" href="index.html">← Chart</a>
+    </nav>
+
+    <main class="mode-body news">
+      <header class="news-head">
+        <div class="news-head-row">
+          <h1>News</h1>
+          <div class="news-live">
+            <span id="news-status" class="news-status" data-state="loading">connecting…</span>
+            <button type="button" id="news-refresh" title="Fetch now">Refresh</button>
+          </div>
+        </div>
+        <p class="news-sub">
+          Forex Factory's economic calendar, and the wires it aggregates from. The calendar
+          is the site's published feed — every release this week with its forecast and the
+          number it is measured against. The stream below is the same headline flow, merged
+          from each source and sorted by the clock. Both refresh on their own.
+        </p>
+      </header>
+
+      <nav class="news-tabs" id="news-tabs">
+        <button type="button" class="news-tab" data-tab="wire" aria-current="page">
+          Wire <span class="news-tab-count" id="count-wire"></span>
+        </button>
+        <button type="button" class="news-tab" data-tab="calendar">
+          Calendar <span class="news-tab-count" id="count-calendar"></span>
+        </button>
+      </nav>
+
+      <!-- ---------------- wire ---------------- -->
+
+      <section class="news-panel" id="panel-wire">
+        <div class="news-filters">
+          <input id="wire-search" type="search" placeholder="Filter headlines…" autocomplete="off" />
+          <div class="news-chips" id="wire-sources"></div>
+        </div>
+        <div class="news-list" id="wire-list"></div>
+      </section>
+
+      <!-- ---------------- calendar ---------------- -->
+
+      <section class="news-panel" id="panel-calendar" hidden>
+        <div class="news-filters">
+          <div class="news-chips" id="cal-impacts">
+            <button type="button" class="news-chip" data-impact="high">High</button>
+            <button type="button" class="news-chip" data-impact="medium">Medium</button>
+            <button type="button" class="news-chip" data-impact="low">Low</button>
+          </div>
+          <label class="news-toggle">
+            <input type="checkbox" id="cal-upcoming" />
+            Upcoming only
+          </label>
+        </div>
+        <div class="news-next" id="cal-next" hidden></div>
+        <div class="news-cal" id="cal-list"></div>
+      </section>
+
+      <footer class="news-foot" id="news-foot"></footer>
+    </main>
+  </div>
+
+  <script src="modes.js"></script>
+  <script src="news.js"></script>
+</body>
+</html>

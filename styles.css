@@ -2346,3 +2346,437 @@ body.dragging iframe {
   font-size: 18px;
   font-weight: 600;
 }
+
+/* ---- News mode: the wire and the calendar ---- */
+
+.mode-body.news {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1100px;
+}
+
+.news-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.news-head h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.news-sub {
+  max-width: 720px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.62;
+}
+
+.news-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.news-status {
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* A live wire should look alive without shouting. */
+.news-status[data-state='on'] {
+  border-color: color-mix(in srgb, var(--up) 40%, var(--border));
+  color: var(--up);
+}
+
+.news-status[data-state='warn'] {
+  border-color: color-mix(in srgb, #e0a531 45%, var(--border));
+  color: #e0a531;
+}
+
+.news-status[data-state='off'] {
+  border-color: color-mix(in srgb, var(--down) 45%, var(--border));
+  color: var(--down);
+}
+
+.news-live button {
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.news-live button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* ---- tabs ---- */
+
+.news-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.news-tab {
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.news-tab:hover {
+  color: var(--text);
+}
+
+.news-tab[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.news-tab-count {
+  margin-left: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* ---- filters ---- */
+
+.news-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.news-filters input[type='search'] {
+  flex: 1 1 220px;
+  min-width: 180px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.news-filters input[type='search']:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.news-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.news-chip {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.news-chip.on {
+  border-color: var(--accent);
+  background: var(--bubble-user);
+  color: var(--text);
+}
+
+/* A source that is not answering still shows, so its absence is explained. */
+.news-chip.broken {
+  border-style: dashed;
+  color: var(--down);
+}
+
+.news-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* ---- wire ---- */
+
+.news-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.news-item {
+  display: flex;
+  gap: 12px;
+  padding: 13px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.news-item:hover {
+  background: color-mix(in srgb, var(--bubble-user) 45%, transparent);
+}
+
+/* Arrivals since the last poll, so a glance finds what changed. */
+@keyframes news-arrive {
+  from { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  to { background: transparent; }
+}
+
+.news-item.is-new {
+  animation: news-arrive 2.4s ease-out;
+}
+
+.news-item.is-new .news-title::before {
+  content: 'new';
+  margin-right: 7px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9px;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+.news-thumb {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.news-item-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.news-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.news-source {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.news-section::before,
+.news-comments::before {
+  margin-right: 7px;
+  content: '·';
+}
+
+.news-title {
+  display: block;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+  text-decoration: none;
+}
+
+.news-title:hover {
+  color: var(--accent);
+}
+
+.news-preview {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  /* Two lines is enough to tell whether the headline is worth the click. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* ---- calendar ---- */
+
+.news-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 14px;
+  padding: 10px 13px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 9px;
+  background: var(--bubble-user);
+  font-size: 12px;
+}
+
+.news-next-label {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.news-next-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.news-next-when {
+  margin-left: auto;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.news-cal-day + .news-cal-day {
+  margin-top: 18px;
+}
+
+.news-cal-date {
+  margin: 0 0 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.news-cal-date.is-today {
+  color: var(--accent);
+}
+
+.news-cal-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  font-size: 12px;
+}
+
+/* Released already — still readable, but out of the way of what is coming. */
+.news-cal-row.is-past {
+  opacity: 0.5;
+}
+
+.news-cal-time {
+  flex: 0 0 52px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.news-cur {
+  flex: 0 0 34px;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.news-cal-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.news-cal-title:hover {
+  color: var(--accent);
+}
+
+.news-cal-figures {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 12px;
+}
+
+.news-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 52px;
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.news-cell-label {
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.news-actual {
+  color: var(--up);
+  font-weight: 600;
+}
+
+/* Impact, the one thing that decides whether a release is worth watching. */
+.news-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.news-dot.high { background: var(--down); }
+.news-dot.medium { background: #e0a531; }
+.news-dot.low { background: var(--up); }
+
+/* ---- footer + empty ---- */
+
+.news-empty {
+  padding: 22px 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.news-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.news-feed.broken {
+  color: var(--down);
+}
+
+/* Answered late or not at all, but its headlines are still worth showing. */
+.news-feed.holding {
+  color: #e0a531;
+}

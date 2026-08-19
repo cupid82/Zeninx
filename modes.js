@@ -9,6 +9,7 @@ const MODES = [
   { name: 'Auto', href: 'auto.html' },
   { name: 'Strategy', href: 'strategy.html' },
   { name: 'Dials', href: 'dials.html' },
+  { name: 'News', href: 'news.html' },
   { name: 'Memory', href: 'memory.html' },
   { name: 'Resources', href: 'resources.html' },
 ];

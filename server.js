@@ -17,6 +17,8 @@ const paper = require('./paper');
 const drawings = require('./drawings');
 const knowledge = require('./knowledge');
 const strategies = require('./strategies');
+const forexfactory = require('./forexfactory');
+const newswire = require('./newswire');
 const brain = require('./brain');
 
 const PORT = process.env.PORT || 3000;
@@ -466,6 +468,58 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ...knowledge.status(),
         results: q ? knowledge.search(q, Number(url.searchParams.get('limit')) || 3) : [],
+      });
+      return;
+    }
+
+    // GET /api/news — everything News mode renders, in one request.
+    //
+    // Two upstreams with different failure modes are folded together here: the
+    // RSS wire, and Forex Factory. Its calendar is a published feed and is
+    // reliable; its news page is behind a bot wall and often is not. Merging
+    // them in the server rather than the browser means the page makes one call
+    // and never has to know which half was unavailable — a source that failed
+    // simply contributes nothing, and says so in `errors`.
+    //
+    // Both modules cache upstream, so polling this route costs a JSON encode
+    // rather than six outbound fetches.
+    if (urlPath === '/api/news') {
+      const [wire, ff] = await Promise.all([newswire.wire(), forexfactory.all()]);
+
+      // Forex Factory stories are reshaped into wire items so the stream is one
+      // list. Their originating outlet ("think.ing.com") becomes the section,
+      // which is the same slot a publisher's own feed name occupies.
+      const ffItems = ff.stories.map((s) => ({
+        title: s.title,
+        preview: s.preview,
+        at: s.at,
+        url: s.url,
+        image: s.image,
+        source: 'Forex Factory',
+        section: s.source,
+        feed: 'forexfactory',
+        impact: s.impact,
+        comments: s.comments,
+      }));
+
+      const items = [...wire.items, ...ffItems].sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+
+      sendJson(res, 200, {
+        items,
+        calendar: ff.calendar,
+        feeds: [
+          ...wire.feeds,
+          {
+            id: 'forexfactory',
+            name: 'Forex Factory',
+            url: forexfactory.NEWS_URL,
+            count: ffItems.length,
+            ...(ff.errors.stories ? { error: ff.errors.stories } : {}),
+          },
+        ],
+        errors: { ...(wire.error ? { wire: wire.error } : {}), ...ff.errors },
+        stale: Boolean(wire.stale || ff.stale),
+        fetchedAt: new Date().toISOString(),
       });
       return;
     }
