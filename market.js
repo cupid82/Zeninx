@@ -16,7 +16,10 @@
 
 const prices = require('./prices');
 
-const CANDLES = 200; // enough for a 200-period EMA to be meaningful
+const CANDLES = 400; // 200 for the EMA to be meaningful, and 200 more for it to have a history
+// Raised from 200 when the dials arrived: a dial that needs 200 bars of warm-up
+// abstains forever on a 200-bar series, which looked exactly like a strategy
+// with no opinion rather than one that was never given enough chart to read.
 const FETCH_TIMEOUT_MS = 10_000;
 const CACHE_TTL_MS = 20_000;
 const UA = 'Mozilla/5.0 (charts-qwen)';
@@ -863,5 +866,5 @@ module.exports = {
    * and fails on any disagreement. Nothing in the app reads this — analyze()
    * remains the way to get a chart read.
    */
-  __indicators: { sma, ema, emaSeries, rsi, atr, adx, bollinger, donchian },
+  __indicators: { sma, ema, emaSeries, rsi, atr, adx, bollinger, donchian, macd, stochastic },
 };

@@ -256,12 +256,13 @@ each one.
 | [strategies.py](brain/strategies.py) | parse documents, attach trades, score |
 | [patterns.py](brain/patterns.py) | the vault's shapes as causal detectors — FVG, order block, sweep, displacement, structure shift, volume imbalance, immediate rebalance, LVN, VWAP value area, AR(1) |
 | [systems.py](brain/systems.py) | 13 executable strategies, replayable |
-| [dials.py](brain/dials.py) | one bar, many opinions, averaged into a needle — 16 strategies in 8 groups |
+| [dials.py](brain/dials.py) | one bar, many opinions, averaged into a needle — 46 strategies in 4 categories, each able to say why it is quiet |
+| [quant.py](brain/quant.py) | the statistical reads — regression, Hurst, z-score, efficiency ratio, drift t, runs test — each with a measure of whether it means anything |
 | [retrieval.py](brain/retrieval.py) | BM25, so the right lesson surfaces |
 | [reflect.py](brain/reflect.py) | one learning cycle |
 | [brief.py](brain/brief.py) | the block the model reads |
 | [service.py](brain/service.py) | HTTP for the Node app |
-| [tests.py](brain/tests.py) | 154 tests |
+| [tests.py](brain/tests.py) | 188 tests |
 
 Written to: `brain-data/rulebook.json`, `mistakes.json`, `cycles.json`,
 `strategy-index.json`.

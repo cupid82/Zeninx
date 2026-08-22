@@ -1883,59 +1883,294 @@ body.dragging iframe {
   font-size: 11.5px;
 }
 
-.dial-detail {
-  max-width: 760px;
-  margin: 18px auto 0;
+/* ---- the three tiers ---- */
+
+/* The five category faces sit tighter than the Summary above them and carry
+   no band labels, so the row reads as one instrument with five inputs rather
+   than as six competing gauges. */
+.dial-categories {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  gap: 6px 18px;
 }
 
-.dial-meta {
-  margin-bottom: 8px;
+.dial-categories .dial {
+  flex: 0 1 150px;
+}
+
+.dial-score {
+  margin-left: 6px;
   color: var(--muted);
-  font-size: 11.5px;
-  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.dial-votes {
-  margin-bottom: 6px;
+.dial.big .dial-score {
+  font-size: 14px;
+}
+
+/* ---- the leaves, one per strategy ---- */
+
+.dial-leaves {
+  max-width: 1180px;
+  margin: 16px auto 0;
+}
+
+.dial-cat {
+  margin-bottom: 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--panel);
 }
 
-.dial-votes summary {
-  padding: 7px 11px;
-  color: var(--muted);
-  font-size: 11.5px;
+.dial-cat > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
   cursor: pointer;
+  font-size: 12.5px;
 }
 
-.dial-votes .vote {
-  display: grid;
-  grid-template-columns: 150px 60px 1fr;
-  gap: 8px;
-  padding: 5px 11px;
-  border-top: 1px solid var(--border);
-  font-size: 11.5px;
+.cat-name {
+  font-weight: 600;
 }
 
-.vote-name {
-  color: var(--text);
+.cat-state {
+  font-weight: 600;
 }
 
-.vote[data-dir='buy'] .vote-dir {
+.cat-state[data-tone='buy'] {
   color: var(--up);
 }
 
-.vote[data-dir='sell'] .vote-dir {
+.cat-state[data-tone='sell'] {
   color: var(--down);
 }
 
-.vote[data-dir='neutral'] .vote-dir {
+.cat-state[data-tone='flat'] {
+  color: var(--text);
+}
+
+.cat-state[data-tone='none'] {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.cat-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.cat-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.cat-actions button {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cat-actions button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.leaf-group {
+  padding: 0 12px 10px;
+}
+
+.leaf-group h4 {
+  margin: 4px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.leaf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 8px;
+}
+
+/* The whole tile is the switch. A checkbox in the corner would put a 14px
+   target on a 158px card and make the obvious gesture — clicking the dial you
+   are looking at — do nothing. */
+.leaf {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.leaf:hover {
+  border-color: var(--accent);
+}
+
+.leaf[data-on='0'] {
+  opacity: 0.42;
+}
+
+.leaf-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.leaf-switch {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 12px;
+  border-radius: 7px;
+  background: #3a444f;
+  position: relative;
+  transition: background 0.12s ease;
+}
+
+.leaf-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bg);
+  transition: transform 0.12s ease;
+}
+
+.leaf[data-on='1'] .leaf-switch {
+  background: var(--accent);
+}
+
+.leaf[data-on='1'] .leaf-switch::after {
+  transform: translateX(10px);
+}
+
+.leaf-name {
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leaf svg {
+  width: 100%;
+  height: auto;
+  margin: 1px 0 -2px;
+}
+
+/* Compact faces get a thinner arc — at this size the 13px stroke of the big
+   dials swallows the needle. */
+.leaf svg .dial-track,
+.leaf svg .dial-band {
+  stroke-width: 10;
+}
+
+.leaf svg .dial-needle {
+  stroke-width: 3;
+}
+
+.leaf-reading {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.leaf-reading[data-tone='buy'] {
+  color: var(--up);
+}
+
+.leaf-reading[data-tone='sell'] {
+  color: var(--down);
+}
+
+.leaf-reading[data-tone='flat'] {
+  color: var(--text);
+}
+
+.leaf-reading[data-tone='none'] {
   color: var(--muted);
 }
 
-.vote-note {
+.leaf-note {
   color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+/* A dial that had no opinion is drawn, dimmer, rather than hidden — it is the
+   reader's dial to switch off whether or not it spoke on this bar. */
+.leaf[data-voted='0'] .leaf-name {
+  color: var(--muted);
+}
+
+/* ---- the button that stops ---- */
+
+.mode-body.dials #summarize[data-running='1'] {
+  border-color: var(--down);
+  color: var(--down);
+}
+
+/* ---- what the model marked on the chart ---- */
+
+.summary-drawings {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 11.5px;
+}
+
+.summary-drawings h4 {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.summary-drawings .drawn {
+  padding: 2px 0;
+  color: var(--up);
+}
+
+/* A refusal is shown, never swallowed — a model that thinks it drew something
+   it did not will talk about a level that is not on the chart. */
+.summary-drawings .drawn[data-ok='0'] {
+  color: var(--down);
+}
+
+/* ---- a summary the deck has moved on from ---- */
+
+.summary-stale {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--accent);
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 /* ---- what Qwen made of it ---- */

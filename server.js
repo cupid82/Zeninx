@@ -19,6 +19,9 @@ const knowledge = require('./knowledge');
 const strategies = require('./strategies');
 const forexfactory = require('./forexfactory');
 const newswire = require('./newswire');
+const econcalendar = require('./econcalendar');
+const newsbias = require('./newsbias');
+const dialdeck = require('./dialdeck');
 const brain = require('./brain');
 
 const PORT = process.env.PORT || 3000;
@@ -387,13 +390,72 @@ async function handleDrawings(req, res, url) {
       }
     }
 
-    sendJson(res, 200, { max: drawings.MAX_PER_SYMBOL, objects, evaluated });
+    sendJson(res, 200, {
+      max: drawings.MAX_PER_SYMBOL,
+      objects,
+      evaluated,
+      // The same block the model is handed, so a caller putting it in a prompt
+      // and the panel showing it to a person cannot drift apart.
+      text: symbol ? drawings.format(evaluated, prices.route(symbol).display) : '',
+    });
     return;
   }
 
   if (req.method === 'DELETE') {
     const result = await drawings.remove(url.searchParams.get('id') || '');
     sendJson(res, result.ok ? 200 : 404, result);
+    return;
+  }
+
+  // POST — apply what a model asked to draw or erase.
+  //
+  // Autotrade has always had this path through `analyst.js`; this is the same
+  // one lifted out so a mode that is not Autotrade can use it. The validation
+  // is `drawings.add`'s and nothing is bypassed: the eight-object cap, the
+  // named-object rule and the birth-bar rule are enforced here exactly as they
+  // are there, because they are enforced in the module rather than in the
+  // caller. Every refusal comes back with its reason, and the caller is
+  // expected to show it rather than swallow it — a model that thinks it drew
+  // something it did not will talk about a level that is not on the chart.
+  if (req.method === 'POST') {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    const symbol = body.symbol;
+    if (!symbol) {
+      sendJson(res, 400, { error: 'pass a symbol' });
+      return;
+    }
+
+    const interval = body.interval || '15';
+    const outcomes = [];
+
+    for (const id of (Array.isArray(body.erase) ? body.erase : []).slice(0, 4)) {
+      const result = await drawings.remove(String(id));
+      outcomes.push({
+        ok: result.ok,
+        text: result.ok ? `erased "${result.removed.name}"` : `REFUSED erase: ${result.reason}`,
+      });
+    }
+
+    const wanted = (Array.isArray(body.draw) ? body.draw : []).slice(0, 4);
+    if (wanted.length) {
+      // Candles are needed to turn "3 bars ago" into an instant, and they come
+      // from the same place the chart and the dials read.
+      const data = await market.getCandles(symbol, interval);
+      const context = { symbol: data.symbol, interval: data.interval, candles: data.candles };
+
+      for (const raw of wanted) {
+        const result = await drawings.add(raw, context);
+        outcomes.push({
+          ok: result.ok,
+          text: result.ok
+            ? `drew ${result.object.type} "${result.object.name}"`
+            : `REFUSED drawing: ${result.reason}`,
+        });
+      }
+    }
+
+    const objects = await drawings.list(symbol);
+    sendJson(res, 200, { outcomes, objects, max: drawings.MAX_PER_SYMBOL });
     return;
   }
 
@@ -593,10 +655,20 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      // `indicators=all` is the whole board — ADX, CCI, Williams %R, ROC,
+      // StochRSI, Keltner, Donchian, OBV, MFI, VWAP, floor pivots, regression,
+      // Supertrend and Ichimoku on top of the drawn ones. Autotrade has always
+      // read the full set on the grounds that a model deciding anything should
+      // not be handed a deliberately partial chart; the same holds for a model
+      // asked to reconcile fifty dials against it.
+      const wanted = listParam(url, 'indicators');
+      const all = wanted.some((w) => String(w).toLowerCase() === 'all');
+
       const analysis = await market.analyze(
         symbol,
         url.searchParams.get('interval') || '15',
-        listParam(url, 'indicators'),
+        all ? [] : wanted,
+        { all },
       );
       sendJson(res, 200, { ...analysis, text: market.formatAnalysis(analysis) });
       return;
@@ -654,6 +726,37 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // GET /api/dials/strategies — what the deck is made of, without reading it.
+    //
+    // The page asks for this on load so it can draw every dial and its switch
+    // before any candles have been fetched: a reader can turn dials off and
+    // then take a reading, rather than taking one and finding the deck
+    // rearrange itself. The chart dials come from the brain and the news dials
+    // from newsbias, merged here so the page has one list to draw.
+    if (urlPath === '/api/dials/strategies') {
+      const listing = await brain.get('/dials/strategies');
+      const news = newsbias.DIAL_SHAPES.map(([name, group, description]) => ({
+        name,
+        category: 'News',
+        group,
+        description,
+        // News dials do not warm up — they are a function of the calendar, not
+        // of how many bars have been loaded.
+        warmup: 0,
+      }));
+      const chart = listing.strategies || [];
+
+      sendJson(res, 200, {
+        strategies: [...chart, ...news],
+        count: chart.length + news.length,
+        categories: dialdeck.CATEGORIES,
+        // A brain that is down costs the chart dials, not the page: the news
+        // dials still draw, and the reason the rest are missing is said out loud.
+        ...(listing.error ? { error: listing.error } : {}),
+      });
+      return;
+    }
+
     // GET /api/dials?symbol=…&interval=15 — the needle readings for one chart.
     //
     // Candles are fetched here and posted to the brain rather than letting the
@@ -672,22 +775,91 @@ const server = http.createServer(async (req, res) => {
       const interval = url.searchParams.get('interval') || '15';
       const data = await market.getCandles(symbol, interval);
 
-      const reading = await brain.post('/dials', {
-        body: {
-          symbol: data.symbol,
-          interval: data.interval,
-          candles: data.candles,
-          // Optional: read a bar other than the last, for stepping back.
-          ...(url.searchParams.has('at') ? { at: Number(url.searchParams.get('at')) } : {}),
-        },
+      // The chart dials and the news dials are fetched together because they
+      // are one deck to the reader, and neither is allowed to hold up the
+      // other: the brain being down must not take the news dials with it, and
+      // a calendar outage must not empty the chart dials.
+      const [reading, cal] = await Promise.all([
+        brain.post('/dials', {
+          body: {
+            symbol: data.symbol,
+            interval: data.interval,
+            candles: data.candles,
+            // Optional: read a bar other than the last, for stepping back.
+            ...(url.searchParams.has('at') ? { at: Number(url.searchParams.get('at')) } : {}),
+          },
+        }),
+        econcalendar.calendar(),
+      ]);
+
+      // News is not a function of the candle array, so it is scored here
+      // rather than in the brain — see the header of newsbias.js. What comes
+      // back has the same shape as a chart dial, and joins the same list.
+      const news = newsbias.score(cal.events || [], {
+        stale: cal.stale,
+        source: cal.source || '',
       });
+      const newsDials = newsbias.dials(data.symbol, news);
+
+      // The brain's own gauges describe the chart dials it knows about, so
+      // they are recomputed here over the merged list — otherwise the payload
+      // would carry a Summary that had never seen the News category. The page
+      // recomputes them again as dials are switched off, with the same module,
+      // so the three never disagree.
+      const merged = [...(reading.dials || []), ...newsDials];
+      const deck = dialdeck.aggregate(merged);
 
       sendJson(res, 200, {
         ...reading,
+        dials: merged,
+        gauges: [
+          { ...deck.summary, votes: [] },
+          ...deck.categories.filter((c) => c.reading).map(({ members, silent, off, ...rest }) => rest),
+        ],
+        text: dialdeck.describe(deck, {
+          symbol: data.symbol,
+          interval: data.interval,
+          bars: (data.candles || []).length,
+          price: reading.price,
+        }),
         symbol: data.symbol,
         name: data.name,
         interval: data.interval,
         source: data.source,
+        news: {
+          brief: newsbias.brief(news, data.symbol),
+          instructions: newsbias.INSTRUCTIONS,
+          box: news.box,
+          stale: news.stale,
+          released: news.released,
+          fetchedAt: cal.fetchedAt,
+          ...(cal.error ? { error: cal.error } : {}),
+        },
+      });
+      return;
+    }
+
+    // GET /api/newsbias?symbol=… — the strength box and the brief on their
+    // own, without a chart. The dials carry this already; this route exists so
+    // the engine can be read and argued with directly, which is what you want
+    // when a label looks wrong.
+    if (urlPath === '/api/newsbias') {
+      const cal = await econcalendar.calendar();
+      const state = newsbias.score(cal.events || [], { stale: cal.stale, source: cal.source || '' });
+      const symbol = url.searchParams.get('symbol') || '';
+
+      sendJson(res, 200, {
+        at: state.at,
+        stale: state.stale,
+        source: state.source,
+        fetchedAt: cal.fetchedAt,
+        ...(cal.error ? { error: cal.error } : {}),
+        released: state.released,
+        box: state.box,
+        upcoming: state.upcoming.slice(0, 20),
+        blackout: state.blackout,
+        brief: newsbias.brief(state, symbol),
+        ...(symbol ? { dials: newsbias.dials(symbol, state) } : {}),
       });
       return;
     }

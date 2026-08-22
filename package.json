@@ -5,6 +5,8 @@
   "description": "Minimal localhost site rendering live TradingView charts in dark theme",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test",
+    "test:brain": "python -m brain selftest"
   }
 }

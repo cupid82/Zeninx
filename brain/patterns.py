@@ -461,6 +461,23 @@ def relative_equal_lows(ind: Indicators, i: int, lookback: int = 40) -> float | 
     return None
 
 
+def swing_highs(ind: Indicators, i: int, lookback: int = 40) -> list[tuple[int, float]]:
+    """
+    Confirmed swing highs at or before `i`, newest first, as (index, price).
+
+    The public face of `_swing_highs`, which the detectors in this module have
+    always used privately. A read outside this file wants the same pivots those
+    detectors agree on — two definitions of "swing high" in one codebase is how
+    a dial and the strategy it is supposed to describe end up disagreeing.
+    """
+    return _swing_highs(ind, i, lookback)
+
+
+def swing_lows(ind: Indicators, i: int, lookback: int = 40) -> list[tuple[int, float]]:
+    """Confirmed swing lows at or before `i`, newest first, as (index, price)."""
+    return _swing_lows(ind, i, lookback)
+
+
 def _swing_highs(ind: Indicators, i: int, lookback: int) -> list[tuple[int, float]]:
     """Confirmed swing highs at or before `i`, newest first."""
     out = []

@@ -35,7 +35,13 @@ from .indicators import Indicators
 #: around 1e-15; anything above this is a real formula difference.
 TOLERANCE = 1e-9
 
-FIELDS = ('ema20', 'sma50', 'rsi14', 'atr14', 'adx14', 'pdi', 'mdi')
+FIELDS = (
+    'ema20', 'sma50', 'rsi14', 'atr14', 'adx14', 'pdi', 'mdi',
+    # Added with the dials: macd, bollinger and stochastic each back a
+    # dial now, so a drift between the two implementations would move a
+    # needle rather than only a backtest.
+    'macd', 'macdSignal', 'bbUpper', 'bbLower', 'stochK', 'stochD',
+)
 
 #: A small script rather than a file in the repo: it exists only for this check,
 #: and a stray harness in the project root is one more thing to wonder about.
@@ -49,6 +55,9 @@ for (const i of JSON.parse(process.argv[4])) {
   const slice = candles.slice(0, i + 1);
   const closes = slice.map((c) => c.close);
   const a = I.adx(slice);
+  const m = I.macd(closes);
+  const b = I.bollinger(closes);
+  const s = I.stochastic(slice);
   out.push({
     i,
     ema20: I.ema(closes, 20) ?? null,
@@ -58,6 +67,12 @@ for (const i of JSON.parse(process.argv[4])) {
     adx14: a ? a.adx : null,
     pdi: a ? a.plusDi : null,
     mdi: a ? a.minusDi : null,
+    macd: m ? m.macd : null,
+    macdSignal: m ? m.signal : null,
+    bbUpper: b ? b.upper : null,
+    bbLower: b ? b.lower : null,
+    stochK: s ? s.k : null,
+    stochD: s ? s.d : null,
   });
 }
 console.log(JSON.stringify(out));
@@ -131,6 +146,9 @@ def check(symbol: str = '', interval: str = '') -> dict:
 
     ind = Indicators(rows)
     adx14, pdi, mdi = ind.adx(14)
+    macd_line, macd_signal, _ = ind.macd()
+    bb_upper, _, bb_lower = ind.bollinger()
+    stoch_k, stoch_d = ind.stochastic()
     mine = {
         'ema20': ind.ema(20),
         'sma50': ind.sma(50),
@@ -139,6 +157,12 @@ def check(symbol: str = '', interval: str = '') -> dict:
         'adx14': adx14,
         'pdi': pdi,
         'mdi': mdi,
+        'macd': macd_line,
+        'macdSignal': macd_signal,
+        'bbUpper': bb_upper,
+        'bbLower': bb_lower,
+        'stochK': stoch_k,
+        'stochD': stoch_d,
     }
 
     fields = []

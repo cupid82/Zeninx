@@ -500,9 +500,11 @@ python -m brain new "your strategy name"
 
 ### Dials mode
 
-[dials.html](dials.html) is the selected chart on top and a set of TradingView-style needles
+[dials.html](dials.html) is the selected chart on top and a deck of TradingView-style needles
 underneath it. One button: **Summarize** takes a reading, draws it, then has Qwen describe that
-chart against it, underneath the dials.
+chart against it. Press it again while it is running and it says **Stop** — the fetches and the
+model stream are aborted, whatever has already arrived stays on screen, and the page is yours
+again. A 4B model that has decided to think for two minutes should not hold the page hostage.
 
 There is no chat column here and no transcript. Every press is a fresh three-message call — the
 standing instructions, the reading taken seconds ago, and the question — so a summary can never
@@ -512,23 +514,133 @@ page; this mode does one thing. The dials are drawn before the model is asked an
 whether or not it answers: what the strategies scored is a fact, and it should not be hidden
 behind a 4B model thinking for a minute, or behind Ollama being off.
 
-**16 strategies in 8 groups**, all reading the vault: Trend (EMA stack, 200 EMA, ADX/DMI),
-Structure (last break of structure, premium/discount position in the range), Liquidity (sweeps,
-which pool of relative equals is nearer), Imbalance (unfilled fair value gaps above versus below,
-immediate rebalance, volume imbalance), Order blocks, Value (the VWAP condition and side),
-Momentum, and Regime (the AR(1) label).
+#### Three tiers, and the middle one is yours
 
-The empty case is still handled as a first-class state, because it is still reachable — every
-strategy can abstain on the same bar. A needle resting on **Neutral** is a market opinion, and
-showing one when nothing has read would be a reading nobody took. Abstention is kept out of the
-average rather than counted as Neutral: "no view" and "the view is neutral" are different
-readings, and averaging the first into the second is how a dial ends up confident about a chart
-nobody could read. The `no_clear_condition` state does exactly this and it is the most common
-answer on most charts, which is correct.
+```
+Summary                        one needle — the mean of the category needles
+  Strategies  Indicators  News  Math  Other       five categories
+    ema-stack  rsi  macd  sweep  hurst  …         52 dials, each with a switch
+```
 
-Adding another is a single entry — a function that gets the indicators and a bar index and
-returns `Vote('buy' | 'sell' | 'neutral')`. The full shape is in the module docstring. This is a
-third kind of strategy and the distinction is the point:
+**52 dials**: 46 read the candles and are registered in [brain/dials.py](brain/dials.py); 6 read
+the economic calendar and are computed in [newsbias.js](newsbias.js). By the time the page sees
+them they are the same object — a name, a direction, a strength and a note — because there is no
+reason for a news dial and a chart dial to be different things once they have been read.
+
+| Category | What is in it |
+| --- | --- |
+| **Strategies** | The vault's price-action reads: structure and swing trend, sweeps and pools, fair value gaps, order blocks and breakers, the VWAP value area, displacement, channel breaks, pullback state |
+| **Indicators** | What a chart package shows: EMA stack, 200 EMA, 50/200 SMA cross, ADX/DMI, Supertrend, MACD, RSI, Stochastic, CCI, Williams %R, momentum, Bollinger position, Keltner break, MFI, OBV |
+| **News** | The strength box for each leg of the pair, the pairing rule, the last release that missed its forecast, what the forecasts ahead imply, and the blackout gate |
+| **Math** | Statistics on the returns, each with a measure of whether it means anything: AR(1) regime, regression slope with its R², z-score, Hurst, efficiency ratio, drift t-statistic, runs test |
+| **Other** | The bar itself and the clock: close position, wick pressure, runs of closes, opening gaps, volatility expansion, the day's open, the session so far |
+
+Every dial is a switch. Click one and it leaves its category's average and the Summary
+immediately — no refetch, because the readings are already in the browser and putting a network
+round trip in the middle of "what if I ignored RSI" would be answering a question of arithmetic
+by asking the server again. **all** / **none** on a category header does the same to the whole
+group. Which dials you have switched off is remembered between visits, stored as the *off* list
+so a dial added in a later version arrives switched on rather than silently missing.
+
+A dial that had no opinion on this bar is still drawn, dimmer, **with the reason underneath** —
+"no pool swept in the last 30 bars", "this feed carries no volume", "H 0.54, inside the deadband".
+A deck full of "no opinion on this bar" is indistinguishable from a deck that is broken, and the
+reason is what tells the two apart. It is also your dial to switch off whether or not it happened
+to speak, and a deck that hid its silent members would rearrange itself under your hands between
+readings.
+
+#### Three things that made the deck look broken
+
+All three were found by measuring what the deck actually said on a live EURUSD 5m chart, where
+two thirds of it was silent at once.
+
+1. **The last bar had never traded.** A feed pads a closed market — on a Friday night the forex
+   series ends in six candles whose open, high, low and close are all the last print and whose
+   volume is zero. Reading one is reading nothing: it has no range for `close-position` to divide
+   by, it is neither an up candle nor a down one so `displacement` sees nothing, and
+   `order-block` cannot find a close beyond anything. One bad bar, not thirty bad strategies. The
+   reading is now taken on the last bar that *has* a range, and the payload says which bar that
+   was and how many were skipped.
+
+2. **The event reads only looked at the bar in front of them.** A sweep, a displacement, an
+   immediate rebalance and a volume imbalance happen on a handful of bars out of two hundred.
+   Asked only about the newest bar, a dial built on one abstains 95% of the time — exactly the
+   "a dial that says nothing 99% of the time is broken" failure this module warns about. They now
+   walk back over a window and **fade the strength by how old the event is**: a pool run four
+   bars ago is still why price is where it is, and one that has aged out of the window stops
+   being a reading rather than quietly becoming a weaker one.
+
+3. **A silent dial could not say why.** `Abstain('this feed carries no volume')` is now a
+   first-class return alongside `None`, and every shipped dial uses it — there is a test that
+   fails if one of them abstains without a reason.
+
+Spot forex from Yahoo carries no volume at all, so MFI, OBV and the three VWAP dials abstain on
+those charts and say so. That is a fact about the data, not a bug to code around: a VWAP without
+volume is a moving average wearing the wrong name.
+
+Summary is the mean of the **category** scores rather than of every vote, so fifteen indicators
+cannot outvote seven structural reads by being more numerous. A category with everything
+switched off drops out of the Summary rather than sitting at zero. Score bands are TradingView's
+own five, at the same cut points.
+
+#### Strength, not just direction
+
+A vote carries an optional strength in 0..1. RSI at 71 and RSI at 96 are both sells and they are
+not the same claim; a dial that could not say so would have to pick one of two lies — either
+every marginal read is a Strong sell, or no read ever is. The **direction owns the sign** and the
+strength owns only the magnitude, so a read that returns the wrong sign on its own conviction
+cannot invert its vote; the bug stays visible in the note instead.
+
+Abstention is kept out of the average rather than counted as Neutral: "no view" and "the view is
+neutral" are different readings, and averaging the first into the second is how a dial ends up
+confident about a chart nobody could read. A needle resting on Neutral is a market opinion, and
+showing one when nothing has read would be a reading nobody took.
+
+#### One implementation of the arithmetic
+
+[dialdeck.js](dialdeck.js) loads as a plain script in the page **and** as a CommonJS module in
+the server, and both use it. Three places have to agree about what a set of readings adds up to:
+the Python that registers the chart strategies, the server that merges the news dials into them,
+and the browser that recomputes the whole deck every time you flick a switch. Two implementations
+of an average that disagree by a tenth would be almost impossible to notice and would put the
+Summary needle in a band it does not belong in.
+
+The block handed to Qwen is built from the same aggregate the page is showing, switches included
+— the model is told exactly what you are looking at, and nothing about a dial you turned off.
+
+#### What Qwen can do here
+
+It reads three blocks and may write on the chart.
+
+- **DIALS** — the deck as it stands on screen, switches included.
+- **CHART READ** — every indicator `market.js` computes, not the eight the toolbar draws: ADX,
+  CCI, Williams %R, ROC, StochRSI, Keltner, Donchian, OBV, MFI, VWAP, floor pivots, regression,
+  Supertrend and Ichimoku on top of the usual ones. A model asked to reconcile fifty dials
+  against a chart should not be handed a deliberately partial chart.
+- **NEWS BRIEF** and **YOUR DRAWINGS** — the strength box, and the objects already on this
+  symbol re-measured against price now.
+
+The dials name real levels — *bullish block at 1.16920*, *buy side swept at 4668.30* — and until
+now those numbers went past in prose and were gone. A level worth naming is worth marking, so the
+answer may end with a fenced `json` block asking for objects to be drawn or erased:
+
+```json
+{"draw": [{"type": "ray", "name": "swept high", "price": 4668.30, "from_bars_ago": 3}],
+ "erase": ["d_mt4hh"]}
+```
+
+It is a **request, not an action**. It goes through `drawings.add` — the same validated path
+Autotrade uses, with the same rules enforced in the module rather than in the caller: eight
+objects per symbol, at most four changes per answer, every object named, every object born on a
+bar, rays rather than infinite lines. Refusals are rendered in red under the summary rather than
+swallowed, because a model that believes it drew something it did not will discuss a level that
+is not on the chart. A stream you stop halfway applies nothing — half a request is not a request.
+
+#### The three kinds of strategy
+
+Adding a chart dial is a single entry — a function that gets the indicators and a bar index and
+returns `Vote('buy' | 'sell' | 'neutral', note, strength)`. The full shape is in the module
+docstring. This is a third kind of strategy and the distinction is the point:
 
 | | returns | asked |
 | --- | --- | --- |
@@ -536,34 +648,104 @@ third kind of strategy and the distinction is the point:
 | [brain/systems.py](brain/systems.py) | a direction **and levels** | only on bars where it triggers |
 | [brain/dials.py](brain/dials.py) | a direction, nothing else | on every bar, always |
 
-All three now hold the same strategies in their three forms: 33 documents, 13 executable
-systems, 16 dial reads. What they are built from is [brain/patterns.py](brain/patterns.py) — the
-vault's shapes as causal detectors — and the reduction is lossy in one direction on purpose. A
-dial pointing at Buy is not a setup and does not become one by pointing harder; the tradeable
-form, with the levels and the gates, is the system.
+All three hold the same ideas in their three forms: 33 documents, 13 executable systems, 46 dial
+reads. What they are built from is [brain/patterns.py](brain/patterns.py) — the vault's shapes as
+causal detectors — plus [brain/quant.py](brain/quant.py) for the statistical reads, and the
+reduction is lossy in one direction on purpose. A dial pointing at Buy is not a setup and does
+not become one by pointing harder; the tradeable form, with the levels and the gates, is the
+system.
 
 A breakout system is silent on 99% of bars and that is correct. A dial that is silent on 99% of
 bars is broken — so they are separate registries, and a strategy written for one does not mean
 the same thing in the other.
 
-Each strategy declares a `group`, and each distinct group becomes its own dial under the
-Summary. Summary is the mean of the *group* scores rather than of every vote, so fifteen
-oscillators cannot outvote three trend reads by being more numerous. Score bands are
-TradingView's own five, at the same cut points. A strategy that throws is dropped from the
-reading and listed as abstaining rather than taking the whole dial down with it.
+No dial can see the future, and it is checked rather than assumed: `python -m brain selftest`
+reads every shipped dial at a bar with the later candles present and again with them removed, and
+fails on any difference. A dial that peeks does not draw a broken needle — it drags a real one
+with an opinion nobody can trace.
 
 Where the work happens:
 
 - Candles come from `market.js`, the same source as the chart, the model and the trade overlay —
-  so the needles cannot end up describing a different series than the one on screen.
-- `server.js` fetches them and posts them to the brain at `/dials`. It owns the candles.
-- `brain/dials.py` owns the strategies and the arithmetic.
+  so the needles cannot end up describing a different series than the one on screen. 400 bars,
+  raised from 200 when the dials arrived: a dial that needs 200 bars of warm-up abstains forever
+  on a 200-bar series, and it looks exactly like a strategy with no opinion.
+- `server.js` fetches them, posts them to the brain at `/dials`, scores the calendar alongside,
+  and merges the two decks. It owns the candles.
+- `brain/dials.py` owns the chart strategies, `newsbias.js` owns the news ones.
+- `dialdeck.js` owns what they add up to, in the server and in the page.
+- `drawings.js` owns what may be drawn; `POST /api/drawings` is the same validated path
+  Autotrade has always used, lifted out so a mode that is not Autotrade can reach it.
 - `dials.js` draws an arc and a needle at an angle it was given. No strategy logic in the browser.
+
+While a reading is running the page says how long it has been thinking and how much reasoning has
+arrived — qwen3 streams its chain of thought in a separate field, so the answer stays empty for as
+long as it reasons, and a minute of an unchanging "thinking…" reads as a hung page rather than a
+working one. The Stop button is next to it.
 
 Symbol changes inside the TradingView widget are turned **off** here. The widget is a
 cross-origin iframe, so a symbol picked in its own search box never reaches this page — the
 chart and the needles would then be showing two different markets. The `<select>` in the toolbar
-is the selection, and changing it clears any reading on screen.
+is the selection, and changing it clears any reading on screen. The switches survive: which dials
+you trust is a property of you, not of the symbol.
+
+### The news engine
+
+[newsbias.js](newsbias.js) turns an economic calendar into currency strength, deterministically,
+and hands Qwen a finished brief. It is built to the contract in the vault note *QWEN SPEC — News
+Engine for zenin2*, which reconciles three video extractions into one method: the regime layer
+(which way is this central bank going), the label layer (is this currency strong or weak now),
+and the event layer (what are the fields, what just printed).
+
+**Qwen does not do this arithmetic, and that is the whole point.** Scoring a strength box is sign
+comparison across forty calendar rows; a 4B model will get some of those signs wrong, and it will
+get them wrong silently and confidently. The errors land where they cost most, because the
+*inverted* events — where a **lower** number is bullish — include some of the most watched
+releases on the calendar. Every label, delta and score is computed in JS and the model reads the
+result. It is the same division `analyst.js` already draws: the model states intent, the engines
+decide what is allowed.
+
+```
+NEWS BRIEF — 2026-08-22T14:03:11Z
+
+STRENGTH BOX          (a label holds until that currency's next high-impact release)
+  WEAK    CAD   score -7
+      ← CAD Ivey PMI 48.2 vs 51.1 fcst 51.4 prev [medium, SHOCKER]
+  STRONG  JPY   score +4
+  NONE     AUD, CNY, NZD
+```
+
+**Two axes, never collapsed.** `actual vs previous` answers "where is this economy heading" and
+`actual vs forecast` answers "what did the market not already know". The sources disagree about
+which to trade and neither is provably right, so both are computed and both are stored — the
+strength box is built from the first with the second reported alongside it. Collapsing them would
+delete the evidence needed to ever settle the question.
+
+**Where the numbers come from.** Forex Factory's free weekly feed carries `forecast` and
+`previous` and never carries `actual` — checked at the source, not assumed: every row of a week
+already finished came back with the field absent, and the site's own calendar page answers a
+scripted request with 403. A strength box cannot be built out of forecasts, so
+[econcalendar.js](econcalendar.js) reads TradingView's economic calendar, which publishes actual,
+forecast, previous and an importance rank in one document. News mode still shows the Forex
+Factory wire; this feeds the scoring and nothing else, so a change to how the news *reads* cannot
+quietly change what the dials *score*.
+
+**Every threshold is ours.** No source gives a number for "weak", "strong", "shocker" or "roughly
+equal", so each constant is named, exported and documented as ours with the reasoning attached —
+the same convention `brain/patterns.py` uses for `DISPLACEMENT_ATR`. A backtest that is sensitive
+to one of them has told you the edge was in the constant and not in the method.
+
+The engine is pure: `score(calendar, { now })` fetches nothing and reads no clock of its own,
+which is what makes the fifteen worked examples the videos hand over runnable as tests. `npm test`
+runs them. Case 9 is the one that matters — a release where the source video's auto-caption drops
+a minus sign and teaches the model backwards. If that test ever returns `CAD = strong`, a sign has
+inverted somewhere and everything downstream of it is confidently wrong.
+
+What it deliberately does not do: no entry, stop, target or size; no scoring of free-text
+headlines; no central bank language reading. Each is a different and harder problem, and doing any
+of them badly would poison a signal that works. And it produces **labels, not lessons** — if one
+is ever promoted into the rule book it goes through the same three gates as anything else: enough
+trades, an effect above 0.25R, and a permutation test at p ≤ 0.05.
 
 ## Files
 
@@ -580,7 +762,11 @@ is the selection, and changing it clears any reading on screen.
 | [auto.html](auto.html) / [auto.js](auto.js) | Auto mode: toolbar, chart, feed, account, journal |
 | [strategy.html](strategy.html) / [strategy.js](strategy.js) | Strategy mode: the playbook, and Qwen reading it with you |
 | [strategies.js](strategies.js) | The strategy documents, parsed — same format the brain uses |
-| [dials.html](dials.html) / [dials.js](dials.js) | Dials mode: selected chart, needles under it, one Summarize button |
+| [dials.html](dials.html) / [dials.js](dials.js) | Dials mode: selected chart, the three-tier deck under it, one Summarize button |
+| [dialdeck.js](dialdeck.js) | What a set of dial readings adds up to — loaded by the server and the page |
+| [newsbias.js](newsbias.js) | The news engine: calendar to currency strength, deterministically |
+| [newsbias.test.js](newsbias.test.js) | The fifteen worked examples the source videos hand over — `npm test` |
+| [econcalendar.js](econcalendar.js) | The economic calendar with the numbers that actually printed |
 | [tradechart.js](tradechart.js) | Our own candles, so entry / stop / target can be drawn on them |
 | [session.js](session.js) | The Autotrade session — the only thing that may wake Qwen |
 | [market.js](market.js) | Candles and indicator math — the chart as numbers |

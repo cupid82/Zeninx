@@ -25,7 +25,11 @@
         <div class="tb-group" id="intervals" title="Timeframe"></div>
 
         <div class="tb-group">
-          <button type="button" id="summarize" title="Read the dials on the selected chart, then have Qwen summarise it">
+          <!-- One button with two jobs. While a reading is running it says
+               Stop, and pressing it aborts the fetches and the stream rather
+               than leaving the page waiting on a model that has lost interest. -->
+          <button type="button" id="summarize" data-running="0"
+                  title="Read the dials on the selected chart, then have Qwen summarise it">
             Summarize
           </button>
         </div>
@@ -42,12 +46,17 @@
       <!-- Dials underneath it, and whatever Qwen made of them -->
       <div class="dials-lower">
         <section class="dial-deck" id="deck">
-          <div class="dial-empty">Press <strong>Summarize</strong> to take a reading.</div>
+          <!-- The parent needle -->
+          <div class="dial-row" id="summary-row"></div>
+
+          <!-- Its five children -->
+          <div class="dial-row dial-categories" id="category-row"></div>
+
+          <!-- And every individual dial, under the category it feeds -->
+          <div class="dial-leaves" id="leaves"></div>
         </section>
 
-        <!-- Outside #summary, which is emptied on every press: what the dials
-             are made of is true of the app, not of one reading. -->
-        <p class="dial-strategies" id="strategy-note">checking the dial strategies…</p>
+        <p class="dial-strategies" id="strategy-note">checking the dials…</p>
 
         <section class="dial-summary" id="summary"></section>
       </div>
@@ -56,6 +65,8 @@
 
   <script src="https://s3.tradingview.com/tv.js"></script>
   <script src="modes.js"></script>
+  <!-- Shared with the server: one implementation of what the deck adds up to. -->
+  <script src="dialdeck.js"></script>
   <script src="dials.js"></script>
 </body>
 </html>
