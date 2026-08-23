@@ -21,6 +21,40 @@ from pathlib import Path
 ROOT = Path(os.environ.get('ZENIN_ROOT', Path(__file__).resolve().parent.parent))
 
 
+def _load_dotenv(path: Path) -> None:
+    """
+    Read KEY=VALUE lines from .env into the environment, if it exists.
+
+    Hand-rolled rather than `python-dotenv` for the reason stated at the top of
+    `candles.py`: the brain runs on the standard library, and a secret store
+    that needs a package index to be readable is a bad secret store.
+
+    A variable already set in the real environment always wins. That ordering
+    is what lets the tests and the Node parent override anything on the file
+    without editing it.
+    """
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError):
+        return
+
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        name, _, value = line.partition('=')
+        name = name.strip()
+        value = value.strip().strip('"').strip("'")
+        if name and name not in os.environ:
+            os.environ[name] = value
+
+
+# Loaded at import, before anything reads a credential off the environment.
+# `store.py` in particular resolves MONGODB_URI at module scope, and it imports
+# this module first precisely so that the file has already been applied.
+_load_dotenv(ROOT / '.env')
+
+
 def _path(env: str, default: str) -> Path:
     """A path from the environment, else `default` under the project root."""
     raw = os.environ.get(env)

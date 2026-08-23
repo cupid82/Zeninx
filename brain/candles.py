@@ -46,8 +46,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config
-from .jsonstore import read_json, write_json
+from . import config, store
+from .jsonstore import read_json
 
 
 UA = 'Mozilla/5.0 (charts-qwen)'
@@ -317,13 +317,13 @@ def download(symbol: str, interval: str = '15', years: float = 3.0, progress=Non
         'candles': rows,
     }
 
-    write_json(store_path(symbol, interval), record)
+    record['backend'] = store.save_series(record)
     return record
 
 
 def load(symbol: str, interval: str = '15') -> dict | None:
     """The cached record, or None if this pair has never been downloaded."""
-    return read_json(store_path(symbol, interval), default=None)
+    return store.load_series(symbol, interval)
 
 
 def candles(symbol: str, interval: str = '15') -> list[dict]:
@@ -331,8 +331,32 @@ def candles(symbol: str, interval: str = '15') -> list[dict]:
     return list(record.get('candles') or []) if record else []
 
 
+def _summarise(record: dict, fallback_name: str = '') -> dict:
+    """One library row. Deliberately never touches `candles` — see library()."""
+    return {
+        'symbol': record.get('symbol', fallback_name),
+        'interval': record.get('interval', '?'),
+        'label': record.get('label', ''),
+        'source': record.get('source', ''),
+        'proxy': record.get('proxy', ''),
+        'count': record.get('count', 0),
+        'downloaded_at': record.get('downloaded_at', ''),
+        **coverage(record),
+    }
+
+
 def library() -> list[dict]:
-    """Everything in the store, without loading the candle arrays."""
+    """
+    Everything in the store, without loading the candle arrays.
+
+    On Mongo the metadata is a separate collection, so this is one query over a
+    handful of small documents rather than a walk that deserialises 70,000 bars
+    per series only to throw them away.
+    """
+    rows = store.list_series()
+    if rows is not None:
+        return [_summarise(record) for record in rows]
+
     folder = store_dir()
     if not folder.exists():
         return []
@@ -342,18 +366,7 @@ def library() -> list[dict]:
         record = read_json(path, default=None)
         if not record:
             continue
-        out.append(
-            {
-                'symbol': record.get('symbol', path.stem),
-                'interval': record.get('interval', '?'),
-                'label': record.get('label', ''),
-                'source': record.get('source', ''),
-                'proxy': record.get('proxy', ''),
-                'count': record.get('count', 0),
-                'downloaded_at': record.get('downloaded_at', ''),
-                **coverage(record),
-            }
-        )
+        out.append(_summarise(record, fallback_name=path.stem))
     return out
 
 
@@ -365,11 +378,23 @@ def coverage(record: dict) -> dict:
     studies that look identical in every other respect, and only one of them is
     worth believing.
     """
+    # `first`, `last` and `count` are on every record the downloader writes, so
+    # this works on a metadata-only row from the Mongo library — where pulling
+    # the bars back just to read their end stamps would defeat the point of
+    # keeping them in a separate collection.
     rows = record.get('candles') or []
-    if not rows:
+    first = record.get('first')
+    last = record.get('last')
+    total = record.get('count') or len(rows)
+
+    if first is None or last is None:
+        if not rows:
+            return {'days': 0, 'from': '', 'to': '', 'note': 'empty'}
+        first, last = rows[0]['time'], rows[-1]['time']
+
+    if not total:
         return {'days': 0, 'from': '', 'to': '', 'note': 'empty'}
 
-    first, last = rows[0]['time'], rows[-1]['time']
     days = (last - first) / 86_400_000
 
     def stamp(ms: int) -> str:
@@ -379,7 +404,7 @@ def coverage(record: dict) -> dict:
     expected = (days * 1440) / spec['minutes'] if spec['minutes'] else 0
     # Weekends and holidays make a Yahoo series legitimately sparse; a crypto
     # series that is sparse means bars are genuinely missing.
-    density = len(rows) / expected if expected else 1.0
+    density = total / expected if expected else 1.0
 
     note = ''
     if record.get('source') == 'yahoo' and spec['minutes'] < 1440 and days < 90:
