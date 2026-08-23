@@ -174,6 +174,17 @@ async function loadScoreboard() {
   renderCoverage(board.documented);
 }
 
+/**
+ * What to call a verdict on a row.
+ *
+ * The `untested` bucket covers two different situations — never replayed, and
+ * replayed but never triggered — and its label only describes the first. A
+ * strategy that ran over 70,000 bars and stood aside on every one of them did
+ * not go unmeasured; it declined, which is a result.
+ */
+const verdictLabel = (verdict, trades, replayed) =>
+  verdict === 'untested' && replayed ? 'No trades' : board.labels[verdict] || verdict;
+
 /** One strategy: the verdict, the counts, and what it did on each market. */
 function scoreRow(row) {
   // Three different nothings, and conflating them is how a row that could not
@@ -193,7 +204,9 @@ function scoreRow(row) {
       <button type="button" class="res-row-head" data-system="${esc(row.system)}"
               aria-expanded="false" title="${esc(row.description)}">
         <div class="res-row-main">
-          <span class="res-pill ${esc(row.verdict)}">${esc(row.label)}</span>
+          <span class="res-pill ${esc(row.verdict)}">${esc(
+            verdictLabel(row.verdict, row.trades, row.runs),
+          )}</span>
           <b>${esc(row.title)}</b>
           <span class="res-dim">${esc(row.system)}</span>
           ${row.symbol ? `<span class="res-tag">${esc(row.symbol)} ${esc(row.timeframe)}</span>` : ''}
@@ -254,7 +267,7 @@ function toggleSystem(name) {
                      <td>${num(r.profit_factor)}</td>
                      <td>${num(r.t_stat)}</td>
                      <td><span class="res-pill ${esc(r.verdict)}">${esc(
-                       board.labels[r.verdict] || r.verdict,
+                       verdictLabel(r.verdict, r.trades, true),
                      )}</span></td>
                    </tr>`,
                  )
