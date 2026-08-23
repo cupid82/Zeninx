@@ -19,9 +19,10 @@
 
 const fs = require('fs/promises');
 const path = require('path');
+const { ROOT } = require('./paths');
 const prices = require('./prices');
 
-const FILE = path.join(__dirname, 'paper-account.json');
+const FILE = path.join(ROOT, 'paper-account.json');
 
 /** Serialises writes so a mark and an open cannot interleave. */
 let queue = Promise.resolve();

@@ -25,8 +25,9 @@
 
 const fs = require('fs/promises');
 const path = require('path');
+const { ROOT } = require('./paths');
 
-const FILE = path.join(__dirname, 'qwen-memory.json');
+const FILE = path.join(ROOT, 'qwen-memory.json');
 
 /** Hard ceiling, oldest non-pinned entries pruned first. */
 const MAX_ENTRIES = 500;

@@ -22,11 +22,12 @@
 
 const fs = require('fs/promises');
 const path = require('path');
+const { ROOT } = require('./paths');
 
 /** Same default as brain/config.py: brain-data/strategies under the project. */
 const DIR =
   process.env.ZENIN_STRATEGIES ||
-  path.join(process.env.ZENIN_BRAIN || path.join(__dirname, 'brain-data'), 'strategies');
+  path.join(process.env.ZENIN_BRAIN || path.join(ROOT, 'brain-data'), 'strategies');
 
 const FRONTMATTER = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?/;
 const HEADING = /^##+\s+(.+?)\s*$/gm;

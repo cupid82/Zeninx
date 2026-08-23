@@ -9,30 +9,63 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const prices = require('./prices');
-const market = require('./market');
-const memory = require('./memory');
-const session = require('./session');
-const paper = require('./paper');
-const drawings = require('./drawings');
-const knowledge = require('./knowledge');
-const strategies = require('./strategies');
-const forexfactory = require('./forexfactory');
-const newswire = require('./newswire');
-const econcalendar = require('./econcalendar');
-const newsbias = require('./newsbias');
-const dialdeck = require('./dialdeck');
-const brain = require('./brain');
+const prices = require('./server/prices');
+const market = require('./server/market');
+const memory = require('./server/memory');
+const session = require('./server/session');
+const paper = require('./server/paper');
+const drawings = require('./server/drawings');
+const knowledge = require('./server/knowledge');
+const strategies = require('./server/strategies');
+const forexfactory = require('./server/forexfactory');
+const newswire = require('./server/newswire');
+const econcalendar = require('./server/econcalendar');
+const newsbias = require('./server/newsbias');
+const dialdeck = require('./public/js/dialdeck');
+const brain = require('./server/brain');
 
 const PORT = process.env.PORT || 3000;
 const OLLAMA = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
 const ROOT = __dirname;
 
+// Everything the browser is allowed to fetch lives here, and nothing else does.
+const PUBLIC = path.join(__dirname, 'public');
+
 /** Preferred model; falls back to any installed qwen, then to the first model. */
 const PREFERRED_MODEL = process.env.QWEN_MODEL || 'qwen3:4b';
 
-/** How long Ollama holds the model in memory between Autotrade cycles. */
+/** How long Ollama holds the model in memory between calls. */
 const KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
+
+/**
+ * Ceiling on a single interactive reply.
+ *
+ * Only the chat path uses this. A truncated sentence is a cosmetic problem;
+ * a truncated JSON object is a parse failure, so Auto mode keeps whatever
+ * `num_predict` its caller chose and is never capped from here.
+ */
+const MAX_REPLY_TOKENS = Number(process.env.QWEN_MAX_REPLY_TOKENS) || 2048;
+
+/**
+ * One model call at a time, in the order they arrived.
+ *
+ * Ollama serialises per model, but a second request issued while the first is
+ * still generating does not wait politely — it can sit for minutes before its
+ * first chunk arrives, which is indistinguishable from a hang to whoever is
+ * waiting on it. Holding the calls here means Ollama never sees two at once,
+ * so the second caller waits exactly as long as the first call takes and no
+ * longer.
+ */
+let modelQueue = Promise.resolve();
+function withModel(fn) {
+  const run = modelQueue.then(fn, fn);
+  // A rejected call must not poison the chain for everyone behind it.
+  modelQueue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -139,32 +172,46 @@ async function handleChat(req, res) {
     console.error('price lookup failed:', err.message);
   }
 
-  const upstream = await fetch(`${OLLAMA}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages: outgoing, stream: true }),
+  // The gate is held for the whole stream rather than just the request: the
+  // model is still working while chunks are arriving, so releasing at headers
+  // would let the next caller start generating on top of this one.
+  await withModel(async () => {
+    const upstream = await fetch(`${OLLAMA}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        messages: outgoing,
+        stream: true,
+        // Auto mode has always sent this and the chat box never did, so the
+        // one path a person actually waits on was the one path paying to
+        // reload the model on every turn.
+        keep_alive: KEEP_ALIVE,
+        options: { num_predict: MAX_REPLY_TOKENS },
+      }),
+    });
+
+    if (!upstream.ok) {
+      sendJson(res, 502, { error: `ollama returned ${upstream.status}` });
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'X-Accel-Buffering': 'no',
+    });
+
+    // Stop generating if the browser navigates away or closes the tab.
+    const abort = () => upstream.body.cancel().catch(() => {});
+    res.on('close', abort);
+
+    for await (const chunk of upstream.body) {
+      if (res.writableEnded) break;
+      res.write(chunk);
+    }
+    res.end();
   });
-
-  if (!upstream.ok) {
-    sendJson(res, 502, { error: `ollama returned ${upstream.status}` });
-    return;
-  }
-
-  res.writeHead(200, {
-    'Content-Type': 'application/x-ndjson; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    'X-Accel-Buffering': 'no',
-  });
-
-  // Stop generating if the browser navigates away or closes the tab.
-  const abort = () => upstream.body.cancel().catch(() => {});
-  res.on('close', abort);
-
-  for await (const chunk of upstream.body) {
-    if (res.writableEnded) break;
-    res.write(chunk);
-  }
-  res.end();
 }
 
 /**
@@ -177,7 +224,11 @@ async function handleChat(req, res) {
  * `keep_alive` is the single cheapest speed win in the loop: without it Ollama
  * evicts the model between cycles and pays ~7s reloading it on the next one.
  */
-async function ollamaChat(
+async function ollamaChat(messages, options = {}) {
+  return withModel(() => ollamaChatDirect(messages, options));
+}
+
+async function ollamaChatDirect(
   messages,
   { think = true, format, temperature, num_ctx, num_predict } = {},
 ) {
@@ -463,10 +514,19 @@ async function handleDrawings(req, res, url) {
 }
 
 function serveStatic(req, res, urlPath) {
-  let filePath = path.join(ROOT, urlPath === '/' ? 'index.html' : urlPath);
+  let filePath = path.join(PUBLIC, urlPath === '/' ? 'index.html' : urlPath);
 
-  // Never serve anything outside the project directory.
-  if (!filePath.startsWith(ROOT)) {
+  // Never serve anything outside public/.
+  //
+  // This used to root at the project directory, which made every file in the
+  // repository reachable over HTTP: `curl localhost:3000/.env` returned the
+  // MongoDB credentials with a 200, and so did paper-account.json and every
+  // server-side module. Rooting at public/ means those files are not merely
+  // unlinked, they are outside the tree this function can name at all.
+  //
+  // The prefix test needs the separator. Without it a sibling directory named
+  // `zenin2-backup` also starts with `zenin2`, and would pass.
+  if (filePath !== PUBLIC && !filePath.startsWith(PUBLIC + path.sep)) {
     res.writeHead(403).end('Forbidden');
     return;
   }

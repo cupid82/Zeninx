@@ -21,7 +21,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const nb = require('./newsbias.js');
+const nb = require('../server/newsbias.js');
 
 const NOW = Date.parse('2026-08-19T12:00:00Z');
 const hoursAgo = (h) => new Date(NOW - h * 3_600_000).toISOString();

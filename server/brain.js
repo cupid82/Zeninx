@@ -31,6 +31,7 @@
 
 const { spawn, spawnSync } = require('child_process');
 const path = require('path');
+const { ROOT } = require('./paths');
 
 const PORT = Number(process.env.ZENIN_BRAIN_PORT) || 8077;
 const HOST = '127.0.0.1';
@@ -87,7 +88,7 @@ function findPython() {
   for (const [command, prefix] of CANDIDATES) {
     try {
       const probe = spawnSync(command, [...prefix, '-c', 'import brain'], {
-        cwd: __dirname,
+        cwd: ROOT,
         timeout: 10_000,
         windowsHide: true,
       });
@@ -168,11 +169,11 @@ async function start() {
       python.command,
       [...python.prefix, '-m', 'brain', 'serve', '--port', String(PORT)],
       {
-        cwd: __dirname,
+        cwd: ROOT,
         // The brain reads paper-account.json and qwen-memory.json from its own
         // root. Passing it explicitly means a packaged app whose files live in
         // %APPDATA% works the same as a dev run.
-        env: { ...process.env, ZENIN_ROOT: process.env.ZENIN_ROOT || __dirname, PYTHONUNBUFFERED: '1' },
+        env: { ...process.env, ZENIN_ROOT: process.env.ZENIN_ROOT || ROOT, PYTHONUNBUFFERED: '1' },
         windowsHide: true,
       },
     );

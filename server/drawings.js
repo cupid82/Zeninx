@@ -19,9 +19,10 @@
 
 const fs = require('fs/promises');
 const path = require('path');
+const { ROOT } = require('./paths');
 const prices = require('./prices');
 
-const FILE = path.join(__dirname, 'qwen-drawings.json');
+const FILE = path.join(ROOT, 'qwen-drawings.json');
 const MAX_PER_SYMBOL = 8;
 const FIB_LEVELS = [0.236, 0.382, 0.5, 0.618, 0.786];
 

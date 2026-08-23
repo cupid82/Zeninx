@@ -333,7 +333,7 @@ Run the service:
 python -m brain serve
 ```
 
-Then in [analyst.js](analyst.js), fetch the brief and add it to the context array
+Then in [analyst.js](server/analyst.js), fetch the brief and add it to the context array
 that is already being assembled:
 
 ```js

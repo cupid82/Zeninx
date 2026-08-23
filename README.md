@@ -32,7 +32,7 @@ Watchlist ships with the symbols in two groups, all verified against TradingView
 | `CRYPTO:SUIUSD` | `OANDA:XAUUSD` |
 | `CRYPTO:XRPUSD` | |
 
-Opens on `XAUUSD` (gold), 15m. Change the default at the top of [app.js](app.js), edit the
+Opens on `XAUUSD` (gold), 15m. Change the default at the top of [app.js](public/js/app.js), edit the
 `WATCHLIST` array to add symbols, or jump straight to one via the URL hash:
 <http://localhost:3000/#CRYPTO:BTCUSD>.
 
@@ -54,7 +54,7 @@ answer starts. Expect roughly 10–20s before the first visible token on a 4B mo
 ### Live prices
 
 The model can quote real prices. The chart widget is a cross-origin iframe, so the page cannot read
-numbers out of it — [prices.js](prices.js) fetches them server-side from public, key-free endpoints
+numbers out of it — [prices.js](server/prices.js) fetches them server-side from public, key-free endpoints
 instead:
 
 | Asset class | Source | Notes |
@@ -97,7 +97,7 @@ curl "http://localhost:3000/api/analysis?symbol=OANDA:XAUUSD&interval=15&indicat
 
 **One caveat.** "The chart" is tracked from the URL hash. Changing symbol with the widget's *own*
 search box does not update the hash, and TradingView exposes no supported way for the page to read
-it back — [app.js](app.js) listens for the widget's `postMessage` traffic as a best-effort catch, but
+it back — [app.js](public/js/app.js) listens for the widget's `postMessage` traffic as a best-effort catch, but
 it is undocumented and may not fire. Naming the symbol in your message always works, and so does
 switching via the hash. If an answer looks like it is about the wrong instrument, that is why.
 
@@ -116,14 +116,14 @@ the first installed model. The header shows whichever it actually resolved.
 
 ## Modes
 
-The **Open** button in the chat header leads to [page.html](page.html), a rail of modes.
+The **Open** button in the chat header leads to [page.html](public/page.html), a rail of modes.
 Auto, Strategy, Dials and Resources are built; Memory is an empty page waiting for content.
-The rail itself lives in [modes.js](modes.js) — add a mode by adding a line there and an html
+The rail itself lives in [modes.js](public/js/modes.js) — add a mode by adding a line there and an html
 file.
 
 ### Auto mode
 
-[auto.html](auto.html) is the chart again, with Qwen working next to it on a loop instead of
+[auto.html](public/auto.html) is the chart again, with Qwen working next to it on a loop instead of
 waiting to be asked.
 
 **The toolbar drives both.** Symbol, timeframe, chart style and the indicator chips rebuild the
@@ -133,7 +133,7 @@ indicator back out of it. The only way the model and the screen stay in agreemen
 be driven from the same state. Switch on RSI and MACD and the model gets RSI and MACD — never one
 without the other.
 
-**What Qwen actually sees.** Not a screenshot. [market.js](market.js) re-fetches the same series
+**What Qwen actually sees.** Not a screenshot. [market.js](server/market.js) re-fetches the same series
 server-side and computes the read itself: 200 candles, EMA/SMA/RSI/MACD/Bollinger/ATR/Stochastic/
 volume, swing pivots collapsed into support and resistance levels, market structure, and the last
 12 candles as raw OHLC. That, plus the live spot quote and its own memory, is the prompt.
@@ -150,7 +150,7 @@ Nothing reaches the model until **Autotrade** is pressed. With it off the chart 
 `/api/price` and `/api/analysis` still answer, but Ollama is never called and not a byte is written
 to memory.
 
-That is enforced in [session.js](session.js), not in the browser: `tick()` is the only path to the
+That is enforced in [session.js](server/session.js), not in the browser: `tick()` is the only path to the
 model in the codebase and it returns immediately unless the session is armed. There is deliberately
 no endpoint that runs the model once — "asleep unless Autotrade is on" is a property of the server,
 so it holds no matter what the page does.
@@ -176,7 +176,7 @@ switch instruments underneath a run. Other tabs watch, and say so in the status.
 
 ### Paper trading
 
-Autotrade runs a paper account. The engine is [paper.js](paper.js), and it is built to the vault's
+Autotrade runs a paper account. The engine is [paper.js](server/paper.js), and it is built to the vault's
 spec rather than invented — the journal fields are note 23b §7, the risk arithmetic is note 22, the
 fill and cost assumptions are 23b §3 and §6.
 
@@ -348,7 +348,7 @@ to TradingView for its drawing palette and indicator library.
 The widget is a cross-origin iframe, so nothing the model draws appears on it — and per note 16b
 §10 that turns out not to matter, because every drawing tool has an exact computable equivalent and
 the note is explicit that *a mark which cannot become a number cannot be tested*. So Qwen draws in
-numbers, in [drawings.js](drawings.js), and each object is re-measured against live candles every
+numbers, in [drawings.js](server/drawings.js), and each object is re-measured against live candles every
 run and reported back as a distance in ATR.
 
 | Tool | Stored as | Reported each run |
@@ -366,7 +366,7 @@ more than 4 ATR is flagged for deletion. Browse and delete them in the **Drawing
 ### Qwen's textbook
 
 Your vault at `teach qwen basics/all basics of trading` is indexed at startup — 29 notes, 360
-sections ([knowledge.js](knowledge.js)). It is far too large for a 4B context, so it is split two
+sections ([knowledge.js](server/knowledge.js)). It is far too large for a 4B context, so it is split two
 ways:
 
 - **Doctrine** — a compact card distilled from notes 22, 23b, 16b, 11 and 17: the rules that govern
@@ -394,7 +394,7 @@ all, which a hand-drawn trendline never tells you.
 ### Qwen's memory
 
 [qwen-memory.json](qwen-memory.json) is the file the model reads and writes. Managed by
-[memory.js](memory.js), browsable in the panel's **Memory** tab, and plain JSON you can open and
+[memory.js](server/memory.js), browsable in the panel's **Memory** tab, and plain JSON you can open and
 edit yourself.
 
 Reading works by injection — every run puts the relevant slice into the prompt. Writing works by
@@ -434,7 +434,7 @@ levels only against the candles, because the gap between the two is not a move.
 
 ### Strategy mode
 
-[strategy.html](strategy.html) is the playbook: names on the left, the whole document on the
+[strategy.html](public/strategy.html) is the playbook: names on the left, the whole document on the
 right, and Qwen underneath whichever one is open.
 
 **The list is names and nothing else.** That is the point — a one-line gloss beside twenty
@@ -449,7 +449,7 @@ them, which is what makes a strategy here the same object the brain scores: the 
 folder and a result in the journal. The panel shows each one's record, or says plainly that
 nothing has been traded under it yet.
 
-[strategies.js](strategies.js) re-implements the parse rather than proxying
+[strategies.js](server/strategies.js) re-implements the parse rather than proxying
 `/api/brain/strategies`, because the brain is Python, it is optional, and it can be down — a
 mode whose entire content vanishes because an interpreter failed to start is a broken mode. The
 documents always render; the brain's verdict is merged in when it happens to be up. The
@@ -514,7 +514,7 @@ python -m brain new "your strategy name"
 
 ### Dials mode
 
-[dials.html](dials.html) is the selected chart on top and a deck of TradingView-style needles
+[dials.html](public/dials.html) is the selected chart on top and a deck of TradingView-style needles
 underneath it. One button: **Summarize** takes a reading, draws it, then has Qwen describe that
 chart against it. Press it again while it is running and it says **Stop** — the fetches and the
 model stream are aborted, whatever has already arrived stays on screen, and the page is yours
@@ -537,7 +537,7 @@ Summary                        one needle — the mean of the category needles
 ```
 
 **52 dials**: 46 read the candles and are registered in [brain/dials.py](brain/dials.py); 6 read
-the economic calendar and are computed in [newsbias.js](newsbias.js). By the time the page sees
+the economic calendar and are computed in [newsbias.js](server/newsbias.js). By the time the page sees
 them they are the same object — a name, a direction, a strength and a note — because there is no
 reason for a news dial and a chart dial to be different things once they have been read.
 
@@ -612,7 +612,7 @@ showing one when nothing has read would be a reading nobody took.
 
 #### One implementation of the arithmetic
 
-[dialdeck.js](dialdeck.js) loads as a plain script in the page **and** as a CommonJS module in
+[dialdeck.js](public/js/dialdeck.js) loads as a plain script in the page **and** as a CommonJS module in
 the server, and both use it. Three places have to agree about what a set of readings adds up to:
 the Python that registers the chart strategies, the server that merges the news dials into them,
 and the browser that recomputes the whole deck every time you flick a switch. Two implementations
@@ -705,7 +705,7 @@ you trust is a property of you, not of the symbol.
 
 ### The news engine
 
-[newsbias.js](newsbias.js) turns an economic calendar into currency strength, deterministically,
+[newsbias.js](server/newsbias.js) turns an economic calendar into currency strength, deterministically,
 and hands Qwen a finished brief. It is built to the contract in the vault note *QWEN SPEC — News
 Engine for zenin2*, which reconciles three video extractions into one method: the regime layer
 (which way is this central bank going), the label layer (is this currency strong or weak now),
@@ -739,7 +739,7 @@ delete the evidence needed to ever settle the question.
 `previous` and never carries `actual` — checked at the source, not assumed: every row of a week
 already finished came back with the field absent, and the site's own calendar page answers a
 scripted request with 403. A strength box cannot be built out of forecasts, so
-[econcalendar.js](econcalendar.js) reads TradingView's economic calendar, which publishes actual,
+[econcalendar.js](server/econcalendar.js) reads TradingView's economic calendar, which publishes actual,
 forecast, previous and an importance rank in one document. News mode still shows the Forex
 Factory wire; this feeds the scoring and nothing else, so a change to how the news *reads* cannot
 quietly change what the dials *score*.
@@ -765,30 +765,30 @@ trades, an effect above 0.25R, and a permutation test at p ≤ 0.05.
 
 | File | Purpose |
 | --- | --- |
-| [index.html](index.html) | Two-pane shell |
-| [app.js](app.js) | Chart widget, watchlist, drag-to-resize divider, active symbol |
-| [chat.js](chat.js) | Streaming chat client, strips reasoning output, header quote |
-| [styles.css](styles.css) | Dark theme, split layout, mode pages, Auto mode |
+| [index.html](public/index.html) | Two-pane shell |
+| [app.js](public/js/app.js) | Chart widget, watchlist, drag-to-resize divider, active symbol |
+| [chat.js](public/js/chat.js) | Streaming chat client, strips reasoning output, header quote |
+| [styles.css](public/styles.css) | Dark theme, split layout, mode pages, Auto mode |
 | [server.js](server.js) | Static server, Ollama proxy, live-quote injection, mode APIs |
-| [prices.js](prices.js) | Symbol routing and quote lookup |
-| [page.html](page.html) | Mode landing page |
-| [modes.js](modes.js) | The four-mode rail, shared by every mode page |
-| [auto.html](auto.html) / [auto.js](auto.js) | Auto mode: toolbar, chart, feed, account, journal |
-| [strategy.html](strategy.html) / [strategy.js](strategy.js) | Strategy mode: the playbook, and Qwen reading it with you |
-| [strategies.js](strategies.js) | The strategy documents, parsed — same format the brain uses |
-| [dials.html](dials.html) / [dials.js](dials.js) | Dials mode: selected chart, the three-tier deck under it, one Summarize button |
-| [dialdeck.js](dialdeck.js) | What a set of dial readings adds up to — loaded by the server and the page |
-| [newsbias.js](newsbias.js) | The news engine: calendar to currency strength, deterministically |
-| [newsbias.test.js](newsbias.test.js) | The fifteen worked examples the source videos hand over — `npm test` |
-| [econcalendar.js](econcalendar.js) | The economic calendar with the numbers that actually printed |
-| [tradechart.js](tradechart.js) | Our own candles, so entry / stop / target can be drawn on them |
-| [session.js](session.js) | The Autotrade session — the only thing that may wake Qwen |
-| [market.js](market.js) | Candles and indicator math — the chart as numbers |
-| [analyst.js](analyst.js) | One run: prompt, model call, then apply what it asked for |
-| [paper.js](paper.js) | The paper account — sizing, fills, journal, metrics |
-| [drawings.js](drawings.js) | Qwen's drawing tools, in computable form |
-| [knowledge.js](knowledge.js) | The vault, indexed — doctrine card and on-demand lookup |
-| [memory.js](memory.js) | Qwen's memory file — schema, recall, validated writes |
+| [prices.js](server/prices.js) | Symbol routing and quote lookup |
+| [page.html](public/page.html) | Mode landing page |
+| [modes.js](public/js/modes.js) | The four-mode rail, shared by every mode page |
+| [auto.html](public/auto.html) / [auto.js](public/js/auto.js) | Auto mode: toolbar, chart, feed, account, journal |
+| [strategy.html](public/strategy.html) / [strategy.js](public/js/strategy.js) | Strategy mode: the playbook, and Qwen reading it with you |
+| [strategies.js](server/strategies.js) | The strategy documents, parsed — same format the brain uses |
+| [dials.html](public/dials.html) / [dials.js](public/js/dials.js) | Dials mode: selected chart, the three-tier deck under it, one Summarize button |
+| [dialdeck.js](public/js/dialdeck.js) | What a set of dial readings adds up to — loaded by the server and the page |
+| [newsbias.js](server/newsbias.js) | The news engine: calendar to currency strength, deterministically |
+| [newsbias.test.js](test/newsbias.test.js) | The fifteen worked examples the source videos hand over — `npm test` |
+| [econcalendar.js](server/econcalendar.js) | The economic calendar with the numbers that actually printed |
+| [tradechart.js](public/js/tradechart.js) | Our own candles, so entry / stop / target can be drawn on them |
+| [session.js](server/session.js) | The Autotrade session — the only thing that may wake Qwen |
+| [market.js](server/market.js) | Candles and indicator math — the chart as numbers |
+| [analyst.js](server/analyst.js) | One run: prompt, model call, then apply what it asked for |
+| [paper.js](server/paper.js) | The paper account — sizing, fills, journal, metrics |
+| [drawings.js](server/drawings.js) | Qwen's drawing tools, in computable form |
+| [knowledge.js](server/knowledge.js) | The vault, indexed — doctrine card and on-demand lookup |
+| [memory.js](server/memory.js) | Qwen's memory file — schema, recall, validated writes |
 | `qwen-memory.json` | What it has learned |
 | `paper-account.json` | Positions, journal, equity curve, archived runs |
 | `qwen-drawings.json` | Its chart objects |
@@ -820,14 +820,14 @@ back into one, since it is scriptable and supports shapes.
 ### If you later get access to the library
 
 Drop the `charting_library/` and `datafeeds/` folders into this directory, then in
-[index.html](index.html) swap the `tv.js` script tag for:
+[index.html](public/index.html) swap the `tv.js` script tag for:
 
 ```html
 <script src="charting_library/charting_library.standalone.js"></script>
 <script src="datafeeds/udf/dist/bundle.js"></script>
 ```
 
-and in [app.js](app.js) construct the widget with a datafeed (same option names otherwise):
+and in [app.js](public/js/app.js) construct the widget with a datafeed (same option names otherwise):
 
 ```js
 new TradingView.widget({
