@@ -32,7 +32,7 @@ brain-data/*.json
 # Downloaded candles and backtest results. Both are large — two years of 15m
 # BTCUSD alone is 70,000 bars — and both are reproducible from a command:
 #   python -m brain data BTCUSD 15
-#   python -m brain backtest trend-pullback BTCUSD 15
+#   python -m brain backtest sweep-displacement-reversal BTCUSD 15
 # A study worth keeping is worth writing down as the command that made it.
 brain-data/candles/
 brain-data/backtests/

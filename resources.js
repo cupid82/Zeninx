@@ -48,7 +48,9 @@ const signed = (value) => {
 let series = [];   // the candle store
 let systems = [];  // replayable strategies
 let runs = [];     // past backtests
+let board = null;  // the last scoreboard, so a row can expand without refetching
 let polling = null;
+let checking = false;
 
 /* ---------------- brain status ---------------- */
 
@@ -72,6 +74,212 @@ async function loadStatus() {
     (summary.n
       ? ` · ${signed(summary.expectancy)} each · ${esc(record.verdict || '')}`
       : ' — not enough to conclude anything yet, which is why this page exists.');
+}
+
+/**
+ * Where the candles are kept.
+ *
+ * Only worth a line when it is not the boring answer: a working disk store is
+ * the default and saying so on every load is noise. A *failing* Mongo config
+ * is worth shouting about, because the page will otherwise look completely
+ * normal while silently reading from the wrong place.
+ */
+async function loadStore() {
+  const state = await api('/store');
+  const box = $('store-status');
+
+  if (state.error || (state.backend === 'disk' && state.ok)) {
+    box.hidden = true;
+    return;
+  }
+
+  box.hidden = false;
+  if (!state.ok) {
+    box.className = 'res-status off';
+    box.innerHTML = `<b>Candle store:</b> falling back to disk — ${esc(state.detail)}`;
+    return;
+  }
+
+  box.className = 'res-status quiet on';
+  box.innerHTML = `<b>Candle store:</b> MongoDB · ${esc(state.detail)}`;
+}
+
+/* ---------------- scoreboard ---------------- */
+
+/**
+ * How many strategies work, and how many do not.
+ *
+ * Every number here is computed in `brain/scoreboard.py` against the same
+ * thresholds `stats.describe_edge` uses, and this function only lays them out.
+ * Counting verdicts in the browser would be a second opinion on the same
+ * question, and the two would drift the first time either changed.
+ *
+ * The list is the strategies in Strategy mode, one row each, under the titles
+ * those documents give themselves. Won and lost are printed as counts next to
+ * the rate, because "38.9% won" says nothing about whether 38.9% is a lot of
+ * trades or nine of them.
+ */
+async function loadScoreboard() {
+  board = await api('/scoreboard');
+  if (board.error) {
+    $('scoreboard').innerHTML = `<p class="res-empty">${esc(board.error)}</p>`;
+    return;
+  }
+
+  const { counts, labels, blurbs, order, systems: rows, totals } = board;
+
+  $('score-count').textContent =
+    `${board.coded} strategies` +
+    (totals.replayed ? ` · ${totals.replayed} replayed` : '') +
+    (totals.trades ? ` · ${totals.trades.toLocaleString()} trades` : '');
+
+  // Tiles read best-first, which is the opposite of the list below them: the
+  // question "does anything work" wants the good news located instantly, and
+  // the list wants the failures on top where they can be acted on.
+  const tiles = [...order].reverse();
+
+  $('scoreboard').innerHTML = `
+    <div class="res-tiles">
+      ${tiles
+        .map(
+          (key) => `
+          <div class="res-tile ${esc(key)} ${counts[key] ? '' : 'zero'}" title="${esc(blurbs[key])}">
+            <b>${counts[key]}</b>
+            <span>${esc(labels[key])}</span>
+          </div>`,
+        )
+        .join('')}
+    </div>
+
+    <div class="res-rows res-board">
+      ${rows.map(scoreRow).join('')}
+    </div>`;
+
+  for (const el of document.querySelectorAll('[data-system]')) {
+    el.addEventListener('click', () => toggleSystem(el.dataset.system));
+  }
+
+  const { min_trades: minTrades, min_t_stat: minT } = board.thresholds;
+  const where = (board.tested_on || [])
+    .map((s) => `${s.symbol} ${s.timeframe}`)
+    .join(', ');
+
+  $('score-note').innerHTML =
+    `<b>Working</b> means positive expectancy that clears t ≥ ${minT} — the only bucket worth ` +
+    `real money. <b>Losing</b> is called on the sign of expectancy alone, deliberately: being ` +
+    `wrong about a loser costs a rewrite, being wrong about a winner costs the account. ` +
+    `Under ${minTrades} trades no verdict is offered at all.` +
+    (where ? ` Replayed so far on ${esc(where)} — a verdict is only ever about the markets it was measured on.` : '');
+
+  renderCoverage(board.documented);
+}
+
+/** One strategy: the verdict, the counts, and what it did on each market. */
+function scoreRow(row) {
+  // Three different nothings, and conflating them is how a row that could not
+  // possibly have traded gets read as a strategy that failed.
+  const record = row.trades
+    ? `${row.trades.toLocaleString()} trades ·
+       <span class="res-up">${row.wins.toLocaleString()} won</span> ·
+       <span class="res-down">${row.losses.toLocaleString()} lost</span> ·
+       ${num(row.win_rate, 1)}% win rate · ${signed(row.expectancy)} each ·
+       PF ${num(row.profit_factor)} · t=${num(row.t_stat)}`
+    : row.runs
+      ? `replayed, no trades taken${row.needs ? ` — needs ${esc(row.needs)}` : ''}`
+      : 'never replayed — press Start';
+
+  return `
+    <div class="res-row res-scored">
+      <button type="button" class="res-row-head" data-system="${esc(row.system)}"
+              aria-expanded="false" title="${esc(row.description)}">
+        <div class="res-row-main">
+          <span class="res-pill ${esc(row.verdict)}">${esc(row.label)}</span>
+          <b>${esc(row.title)}</b>
+          <span class="res-dim">${esc(row.system)}</span>
+          ${row.symbol ? `<span class="res-tag">${esc(row.symbol)} ${esc(row.timeframe)}</span>` : ''}
+          ${row.runs > 1 ? `<span class="res-tag">${row.runs} markets</span>` : ''}
+        </div>
+        <div class="res-row-meta">${record}</div>
+      </button>
+      <div class="res-breakdown" id="by-${esc(row.system)}" hidden></div>
+    </div>`;
+}
+
+/**
+ * Open one strategy and show every market it was replayed on.
+ *
+ * The headline verdict is the *best* run — see scoreboard.py — so the row on
+ * its own can hide that a method works on gold and not on BTC. This is where
+ * that is visible, and it is the reason the runs are shipped with the board
+ * rather than fetched per click.
+ */
+function toggleSystem(name) {
+  const box = $(`by-${name}`);
+  const head = document.querySelector(`[data-system="${name}"]`);
+  if (!box) return;
+
+  if (!box.hidden) {
+    box.hidden = true;
+    head?.setAttribute('aria-expanded', 'false');
+    return;
+  }
+
+  const row = (board?.systems || []).find((s) => s.system === name) || {};
+  const runsFor = row.runs_detail || [];
+
+  box.innerHTML = `
+    <p class="res-note">
+      ${esc(row.description || '')}
+      ${row.source ? `<br /><span class="res-dim">From ${esc(row.source)}.</span>` : ''}
+      ${row.needs ? `<br /><span class="res-warn">Needs ${esc(row.needs)}</span>` : ''}
+    </p>
+    ${
+      runsFor.length
+        ? `<table class="res-table">
+             <thead>
+               <tr><th>Market</th><th>Trades</th><th>Won</th><th>Lost</th>
+                   <th>Win rate</th><th>Per trade</th><th>PF</th><th>t</th><th>Verdict</th></tr>
+             </thead>
+             <tbody>
+               ${runsFor
+                 .map(
+                   (r) => `
+                   <tr>
+                     <td><b>${esc(r.symbol)}</b> <span class="res-dim">${esc(r.timeframe)}</span></td>
+                     <td>${(r.trades || 0).toLocaleString()}</td>
+                     <td class="res-up">${(r.wins || 0).toLocaleString()}</td>
+                     <td class="res-down">${(r.losses || 0).toLocaleString()}</td>
+                     <td>${num(r.win_rate, 1)}%</td>
+                     <td>${signed(r.expectancy)}</td>
+                     <td>${num(r.profit_factor)}</td>
+                     <td>${num(r.t_stat)}</td>
+                     <td><span class="res-pill ${esc(r.verdict)}">${esc(
+                       board.labels[r.verdict] || r.verdict,
+                     )}</span></td>
+                   </tr>`,
+                 )
+                 .join('')}
+             </tbody>
+           </table>`
+        : '<p class="res-empty">No replay of this one yet.</p>'
+    }`;
+
+  box.hidden = false;
+  head?.setAttribute('aria-expanded', 'true');
+}
+
+function renderCoverage(documented) {
+  if (!documented) return;
+
+  const { total, covered, uncovered } = documented;
+  $('coverage-count').textContent = `${covered.length} of ${total} coded`;
+
+  $('coverage').innerHTML = uncovered.length
+    ? `<div class="res-chips">
+         ${uncovered.map((doc) => `<span class="res-chip">${esc(doc.name)}</span>`).join('')}
+       </div>`
+    : `<p class="res-empty">All ${total} strategy documents have executable code —
+       what you see in Strategy mode is exactly what gets replayed here.</p>`;
 }
 
 /* ---------------- candle store ---------------- */
@@ -103,46 +311,52 @@ async function loadLibrary() {
           </div>`,
         )
         .join('')
-    : '<p class="res-empty">Nothing downloaded yet. Start with BTCUSD 15m — Binance serves it complete and free.</p>';
+    : '<p class="res-empty">Nothing downloaded yet — so step 2 has nothing to replay. ' +
+      'Start with BTCUSD 15m: Binance serves it complete and free.</p>';
 
   fillSeriesPicker();
 }
 
 function fillSeriesPicker() {
-  $('run-series').innerHTML = series.length
-    ? series
-        .map(
-          (row) =>
-            `<option value="${esc(row.symbol)}|${esc(row.interval)}">` +
-            `${esc(row.symbol)} ${esc(row.label || row.interval)} · ${(row.count || 0).toLocaleString()} bars</option>`,
-        )
-        .join('')
-    : '<option value="">download something first</option>';
+  const options = series
+    .map(
+      (row) =>
+        `<option value="${esc(row.symbol)}|${esc(row.interval)}">` +
+        `${esc(row.symbol)} ${esc(row.label || row.interval)} · ${(row.count || 0).toLocaleString()} bars</option>`,
+    )
+    .join('');
+
+  $('run-series').innerHTML =
+    options || '<option value="">nothing downloaded — do step 1 first</option>';
+
+  // The checkup keeps its "everything" option first: checking one strategy
+  // against several markets is the whole point of the scoreboard, so the
+  // default should not be a single symbol.
+  const scope = $('check-scope');
+  const chosen = scope.value;
+  scope.innerHTML = `<option value="">every series downloaded</option>${options}`;
+  scope.value = chosen;
 }
 
 /* ---------------- systems ---------------- */
 
+/**
+ * Fill the strategy picker.
+ *
+ * The standalone "Systems" list this used to render is gone — the scoreboard
+ * shows every system with its verdict attached, which is the same list plus
+ * the only column anyone wanted. The picker still needs the names, so the
+ * fetch stays.
+ */
 async function loadSystems() {
   const payload = await api('/systems');
   systems = payload.systems || [];
 
-  $('systems-count').textContent = systems.length ? `${systems.length}` : '';
-
-  $('systems').innerHTML = systems
-    .map(
-      (row) => `
-      <div class="res-row">
-        <div class="res-row-main">
-          <b>${esc(row.name)}</b>
-          <span class="res-tag">${esc(row.setup_tag)}</span>
-        </div>
-        <div class="res-row-meta">${esc(row.description)}</div>
-      </div>`,
-    )
-    .join('');
-
   $('run-system').innerHTML = systems
-    .map((row) => `<option value="${esc(row.name)}">${esc(row.name)}</option>`)
+    .map(
+      (row) =>
+        `<option value="${esc(row.name)}" title="${esc(row.description)}">${esc(row.name)}</option>`,
+    )
     .join('');
 }
 
@@ -296,19 +510,37 @@ async function pollJobs() {
             ? esc(job.progress || 'working…')
             : job.status === 'failed'
               ? esc(job.error)
-              : 'done'
+              : job.status === 'stopped'
+                ? `stopped — ${esc(job.progress || '')}`
+                : 'done'
         }</span>
       </div>`,
     )
     .join('');
 
   const busy = jobs.some((job) => job.status === 'running');
+  const check = jobs.find((job) => job.kind === 'backtest');
+
+  checking = busy;
+  $('check-start').disabled = busy;
+  $('check-stop').disabled = !busy;
+  $('check-scope').disabled = busy;
+  $('check-state').textContent = check
+    ? check.status === 'running'
+      ? check.progress || 'starting…'
+      : check.status === 'stopped'
+        ? 'stopped — everything replayed before that is kept'
+        : check.status === 'failed'
+          ? check.error || 'failed'
+          : 'finished'
+    : '';
 
   if (!busy && polling) {
     clearInterval(polling);
     polling = null;
-    // Whatever finished changed something on disk.
-    await Promise.all([loadLibrary(), loadRuns(), loadStatus()]);
+    // Whatever finished changed something in the store — and a finished
+    // backtest changes the verdicts, so the scoreboard is refreshed too.
+    await Promise.all([loadLibrary(), loadRuns(), loadStatus(), loadStore(), loadScoreboard()]);
   }
 }
 
@@ -351,6 +583,43 @@ $('run-form').addEventListener('submit', async (event) => {
   watch();
 });
 
+/**
+ * Start: replay every strategy over every downloaded series.
+ *
+ * Deliberately one POST rather than a loop of them from the browser. The page
+ * would then own the sequencing, which means a refresh or a closed tab abandons
+ * half the work — and the job that survives that is the one running inside the
+ * brain.
+ */
+$('check-start').addEventListener('click', async () => {
+  const picked = $('check-scope').value;
+  const query = new URLSearchParams();
+  if (picked) {
+    const [symbol, interval] = picked.split('|');
+    query.set('symbol', symbol);
+    query.set('interval', interval);
+  }
+
+  $('check-state').textContent = 'starting…';
+  const job = await post(`/checkup?${query}`);
+
+  if (job.error) {
+    $('check-state').textContent = job.error;
+    return;
+  }
+  if (job.rejected) {
+    $('check-state').textContent = job.rejected;
+  }
+  watch();
+});
+
+$('check-stop').addEventListener('click', async () => {
+  $('check-stop').disabled = true;
+  $('check-state').textContent = 'stopping after the current strategy…';
+  await post('/stop');
+  watch();
+});
+
 $('compare-btn').addEventListener('click', async () => {
   const picked = $('run-series').value;
   if (!picked) return;
@@ -381,7 +650,14 @@ $('parity-btn').addEventListener('click', async () => {
 /* ---------------- boot ---------------- */
 
 (async function boot() {
-  await Promise.all([loadStatus(), loadLibrary(), loadSystems(), loadRuns()]);
+  await Promise.all([
+    loadStatus(),
+    loadStore(),
+    loadScoreboard(),
+    loadLibrary(),
+    loadSystems(),
+    loadRuns(),
+  ]);
   // Something may already be running from a previous visit to this page.
   pollJobs();
 })();

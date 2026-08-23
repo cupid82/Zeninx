@@ -218,6 +218,11 @@ class Strategy:
 
     name: str
     path: str
+    #: The document's own headline and where it was taken from. Presentation
+    #: only — nothing joins on them — but Resources mode has to be able to name
+    #: a strategy the way Strategy mode names it, and that name lives here.
+    title: str = ''
+    source: str = ''
     markets: list[str] = field(default_factory=list)
     timeframes: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)

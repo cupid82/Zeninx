@@ -4,7 +4,7 @@ title: Low Volume Node Continuation
 source: Order Flow Bootcamp — Days 11, 12 (cbrackn)
 markets: [ES]
 timeframes: [tick, 1m]
-setup_tags: [lvn, lvn-continuation, fair-value-gap-lvn]
+setup_tags: [fair-value-gap-lvn, lvn-continuation]
 tags: [order-flow, continuation, volume-profile, scalping]
 ---
 

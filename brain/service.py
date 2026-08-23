@@ -18,6 +18,8 @@ Learning from history — what the Resources mode drives:
 
     GET  /library                         cached candle series
     GET  /systems                         strategies that can be replayed
+    POST /checkup                         replay every strategy over every series
+    POST /stop                            ask running jobs to stop
     GET  /runs                            past backtests
     GET  /run?id=…                        one run, with the rules it produced
     GET  /parity                          do the Python indicators still match market.js
@@ -76,11 +78,18 @@ _job_seq = 0
 
 def _start_job(kind: str, label: str, work) -> dict:
     """
-    Run `work(update)` on a thread and return the job record.
+    Run `work(update, stopping)` on a thread and return the job record.
 
     Refuses a second job of the same kind while one is running. Two downloads of
     the same series would race on one cache file, and two backtests at once on a
     4B-model machine just make each other slow.
+
+    `stopping()` answers True once someone has asked for the job to end. It is
+    cooperative on purpose — a thread killed mid-write leaves a half-written
+    JSON file behind, and a half-written backtest is worse than one that was
+    never run. Long jobs check it between units of work, so Stop means "finish
+    the strategy you are on and keep what is already saved", never "abandon the
+    file you are holding open".
     """
     global _job_seq
 
@@ -103,16 +112,20 @@ def _start_job(kind: str, label: str, work) -> dict:
             'finished_at': None,
             'result': None,
             'error': None,
+            'stop_requested': False,
         }
         _jobs[job['id']] = job
 
     def update(text: str) -> None:
         job['progress'] = text
 
+    def stopping() -> bool:
+        return bool(job['stop_requested'])
+
     def runner() -> None:
         try:
-            job['result'] = work(update)
-            job['status'] = 'done'
+            job['result'] = work(update, stopping)
+            job['status'] = 'stopped' if job['stop_requested'] else 'done'
         except Exception as err:  # noqa: BLE001 — a failed job is data, not a crash
             job['error'] = str(err)
             job['status'] = 'failed'
@@ -121,6 +134,26 @@ def _start_job(kind: str, label: str, work) -> dict:
 
     threading.Thread(target=runner, daemon=True).start()
     return job
+
+
+def _stop_jobs(kind: str = '') -> list[dict]:
+    """
+    Ask every running job — or every one of `kind` — to stop at its next check.
+
+    Returns what was asked, so the caller can say "nothing was running" rather
+    than pretending it stopped something.
+    """
+    asked = []
+    with _jobs_lock:
+        for job in _jobs.values():
+            if job['status'] != 'running':
+                continue
+            if kind and job['kind'] != kind:
+                continue
+            job['stop_requested'] = True
+            job['progress'] = f'{job["progress"]} — stopping'.lstrip(' —')
+            asked.append({'id': job['id'], 'label': job['label']})
+    return asked
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -233,6 +266,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {'runs': backtest_mod.library()})
                 return
 
+            # Every system on one ladder: how many work, how many do not, and
+            # which written strategies were never in the running at all.
+            if url.path == '/scoreboard':
+                from . import scoreboard as scoreboard_mod
+
+                self._send(200, scoreboard_mod.build())
+                return
+
+            # Which backend candles are on, and how full it is.
+            if url.path == '/store':
+                from . import store as store_mod
+
+                self._send(200, store_mod.status())
+                return
+
             if url.path == '/run':
                 run_id = one('id')
                 record = backtest_mod.load_run(run_id)
@@ -332,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {'error': 'pass ?symbol='})
                     return
 
-                def download(update):
+                def download(update, stopping):
                     record = candles_mod.download(
                         symbol,
                         interval,
@@ -361,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {'error': 'pass ?system= and ?symbol='})
                     return
 
-                def replay(update):
+                def replay(update, stopping):
                     update('replaying')
                     result = backtest_mod.run(system, symbol, interval)
                     backtest_mod.save(result)
@@ -386,10 +434,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {'error': 'pass ?symbol='})
                     return
 
-                def compare(update):
+                def compare(update, stopping):
                     run_ids = []
                     ranked = []
                     for name in systems_mod.SYSTEMS:
+                        if stopping():
+                            break
                         update(f'replaying {name}')
                         result = backtest_mod.run(name, symbol, interval)
                         backtest_mod.save(result)
@@ -431,6 +481,101 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     _start_job('backtest', f'comparing every system on {candles_mod.normalise(symbol)} {interval}', compare),
                 )
+                return
+
+            # Replay every strategy over every series that has been downloaded.
+            #
+            # This is the Start button. `/backtest` answers "how did this one do
+            # on this symbol" and `/compare` answers it for one symbol; neither
+            # answers the question the scoreboard is for, which is "of
+            # everything I have written, what survives, and on which market".
+            # Cheaper than it looks: the work is one pass per system per series
+            # and each result is saved as it lands, so stopping half way leaves
+            # a smaller scoreboard rather than none.
+            if url.path == '/checkup':
+                symbol = one('symbol')
+                interval = one('interval')
+
+                library = candles_mod.library()
+                # The label travels with the pair so progress reads "BTCUSD 15m"
+                # rather than "BTCUSD 15" — the same words the picker used.
+                series = [
+                    (row['symbol'], row['interval'], row.get('label') or row['interval'])
+                    for row in library
+                    if not symbol or (row['symbol'] == candles_mod.normalise(symbol)
+                                      and (not interval or str(row['interval']) == interval))
+                ]
+                if not series:
+                    self._send(400, {'error': 'no candles downloaded yet — do step 1 first'})
+                    return
+
+                names = list(systems_mod.SYSTEMS)
+                total = len(series) * len(names)
+
+                def checkup(update, stopping):
+                    done = 0
+                    ran, skipped, failed = [], [], []
+                    run_ids = []
+
+                    for sym, iv, label in series:
+                        for name in names:
+                            if stopping():
+                                return {
+                                    'stopped': True,
+                                    'ran': ran, 'skipped': skipped, 'failed': failed,
+                                    'completed': done, 'total': total,
+                                }
+
+                            done += 1
+                            update(f'{done}/{total} · {name} on {sym} {label}')
+                            try:
+                                result = backtest_mod.run(name, sym, iv)
+                            except (FileNotFoundError, ValueError) as err:
+                                # Not enough candles for this system's warm-up,
+                                # or the series went missing. A skipped row is a
+                                # fact about the data, not a failed job.
+                                skipped.append({'system': name, 'symbol': sym,
+                                                'timeframe': label, 'why': str(err)})
+                                continue
+                            except Exception as err:  # noqa: BLE001
+                                failed.append({'system': name, 'symbol': sym,
+                                               'timeframe': label, 'error': str(err)})
+                                continue
+
+                            backtest_mod.save(result)
+                            run_ids.append(result['id'])
+                            ran.append({
+                                'system': name,
+                                'symbol': result['symbol'],
+                                'timeframe': result['timeframe'],
+                                'trades': result['trades'],
+                                'wins': result['record'].get('wins'),
+                                'losses': result['record'].get('losses'),
+                                'win_rate': result['record'].get('win_rate'),
+                                'expectancy': result['record'].get('expectancy'),
+                                'verdict': result['verdict'],
+                                'id': result['id'],
+                            })
+
+                    return {
+                        'stopped': False,
+                        'ran': ran, 'skipped': skipped, 'failed': failed,
+                        'completed': done, 'total': total,
+                        'runs': run_ids,
+                    }
+
+                job_label = (
+                    f'checking {len(names)} strategies on {len(series)} series'
+                    if len(series) > 1
+                    else f'checking {len(names)} strategies on {series[0][0]} {series[0][2]}'
+                )
+                self._send(200, _start_job('backtest', job_label, checkup))
+                return
+
+            # The Stop button. Cooperative — see `_start_job`.
+            if url.path == '/stop':
+                asked = _stop_jobs(one('kind'))
+                self._send(200, {'stopping': asked, 'count': len(asked)})
                 return
 
             self._send(404, {'error': f'no route {url.path}'})

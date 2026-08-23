@@ -4,7 +4,7 @@ title: Order Block Continuation (the second trade)
 source: AwakeFX ICT/SMC — Lesson 6 (Shane)
 markets: [ES, EURUSD, XAUUSD]
 timeframes: [5m]
-setup_tags: [ob-continuation, order-block-continuation, continuation]
+setup_tags: [ob-continuation, order-block-continuation]
 tags: [continuation, order-block, ict]
 ---
 

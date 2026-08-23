@@ -4,7 +4,7 @@ title: Inversion Fair Value Gap Continuation
 source: ICT 2024 Mentorship — Lectures 2, 17, 18, 20
 markets: [NQ, ES]
 timeframes: [15s, 30s, 45s, 1m]
-setup_tags: [inversion-fvg, ivfvg, inversion]
+setup_tags: [inversion-fvg, ivfvg]
 tags: [continuation, fvg, ict]
 ---
 

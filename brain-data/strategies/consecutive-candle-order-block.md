@@ -4,7 +4,7 @@ title: Consecutive-Candle Order Block
 source: ICT 2024 Mentorship — Lectures 6, 7, 20
 markets: [NQ, ES, EURUSD, XAUUSD]
 timeframes: [1m, 5m, 15m, 1h, D]
-setup_tags: [order-block, consecutive-ob, cc-order-block]
+setup_tags: [consecutive-ob, cc-order-block, order-block]
 tags: [entry, order-block, ict]
 ---
 

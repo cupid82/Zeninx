@@ -132,6 +132,8 @@ def parse_strategy(path: Path) -> Strategy:
     return Strategy(
         name=name,
         path=str(path),
+        title=str(meta.get('title') or '').strip() or name,
+        source=str(meta.get('source') or '').strip(),
         markets=[m.upper() for m in _as_list(meta.get('markets'))],
         timeframes=_as_list(meta.get('timeframes')),
         tags=_as_list(meta.get('tags')),

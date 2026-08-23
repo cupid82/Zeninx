@@ -456,11 +456,17 @@ documents always render; the brain's verdict is merged in when it happens to be 
 frontmatter grammar is kept byte-identical to the Python side, since two parsers disagreeing
 about what a document says would mean the page and the score describe different strategies.
 
-**31 documents, written from the vault** at `Trading video to train/Summary of yt videios`,
+**30 documents, written from the vault** at `Trading video to train/Summary of yt videios`,
 grouped by who taught them: ICT's 2024 mentorship (11), the Order Flow Bootcamp (4), the PD
 array series (4), SMC video notes (4), the VWAP value-area material (3), AwakeFX (2), and two
 doctrine documents that gate everything under them — the no-trade conditions and the risk and
 management rules.
+
+**Every one of the 28 setups has executable code**, one system per document under the same name,
+which is what lets Resources mode show the same list Strategy mode does with a verdict attached
+to each row. The three generic baselines that used to sit in that list — a trend pullback, a
+Donchian breakout, an RSI reversion — were never from the vault; they are engine fixtures now,
+kept in `systems.BASELINES` for the test suite and shown nowhere.
 
 Two sections in every document earn their place:
 
@@ -648,7 +654,7 @@ docstring. This is a third kind of strategy and the distinction is the point:
 | [brain/systems.py](brain/systems.py) | a direction **and levels** | only on bars where it triggers |
 | [brain/dials.py](brain/dials.py) | a direction, nothing else | on every bar, always |
 
-All three hold the same ideas in their three forms: 33 documents, 13 executable systems, 46 dial
+All three hold the same ideas in their three forms: 30 documents, 28 executable systems, 46 dial
 reads. What they are built from is [brain/patterns.py](brain/patterns.py) — the vault's shapes as
 causal detectors — plus [brain/quant.py](brain/quant.py) for the statistical reads, and the
 reduction is lossy in one direction on purpose. A dial pointing at Buy is not a setup and does

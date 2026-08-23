@@ -4,7 +4,7 @@ title: Low Volume Node Inversion
 source: Order Flow Bootcamp — Days 11, 12 (cbrackn)
 markets: [ES]
 timeframes: [tick, 1m]
-setup_tags: [lvn-inversion, lvn-break, inversion]
+setup_tags: [lvn-inversion, lvn-break]
 tags: [order-flow, reversal, volume-profile, scalping]
 ---
 

@@ -3015,3 +3015,276 @@ a.news-cal-title:hover {
 .news-feed.holding {
   color: #e0a531;
 }
+
+/* ---------------------------------------------------------------------------
+   Resources — the scoreboard
+   
+   Added when the page grew from "run one backtest" to "tell me what survives".
+   Colours are the existing --up/--down pair rather than new tokens, so a
+   working system is the same green as a winning trade everywhere else.
+   --------------------------------------------------------------------------- */
+
+.res-status.quiet {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.res-hero {
+  border-color: #26313d;
+}
+
+/* The step badges on the two section headings. The whole confusion this page
+   used to cause was not knowing that downloading and replaying are separate
+   acts in a fixed order, so the order is now stated in the headings. */
+.res-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  margin-right: 0.45rem;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.res-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.res-tile {
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  border-left-width: 3px;
+}
+
+.res-tile b {
+  display: block;
+  font-size: 1.65rem;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.res-tile span {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+/* A zero count is dimmed rather than hidden. "0 working" is the most important
+   number on the page and removing the tile would delete the finding. */
+.res-tile.zero {
+  opacity: 0.45;
+}
+
+.res-tile.working { border-left-color: var(--up); }
+.res-tile.working b { color: var(--up); }
+.res-tile.promising { border-left-color: #e0a531; }
+.res-tile.promising b { color: #e0a531; }
+.res-tile.losing { border-left-color: var(--down); }
+.res-tile.losing b { color: var(--down); }
+.res-tile.unproven,
+.res-tile.untested { border-left-color: var(--muted); }
+
+.res-scored .res-row-main {
+  align-items: center;
+}
+
+.res-pill {
+  flex: none;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.res-pill.working { background: rgba(14, 203, 129, 0.16); color: var(--up); }
+.res-pill.promising { background: rgba(224, 165, 49, 0.16); color: #e0a531; }
+.res-pill.losing { background: rgba(246, 70, 93, 0.14); color: var(--down); }
+.res-pill.unproven,
+.res-pill.untested { background: #182029; color: var(--muted); }
+
+.res-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.res-chip {
+  padding: 0.22rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ── Resources: the Start / Stop bar ─────────────────────────────────────
+   Two buttons and a scope. Start is the affirmative one and reads as such;
+   Stop only earns colour while there is something to stop, which is why the
+   disabled state is dimmed rather than hidden — a control that appears and
+   disappears is a control you have to hunt for. */
+
+.res-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.9rem;
+}
+
+.res-go,
+.res-halt {
+  padding: 0.42rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.res-go {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.res-halt {
+  background: var(--panel);
+  color: var(--down);
+}
+
+.res-go:hover:not(:disabled),
+.res-halt:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.res-go:disabled,
+.res-halt:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.res-go:focus-visible,
+.res-halt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.res-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.res-scope select {
+  padding: 0.34rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+/* The progress line. Monospaced so "12/140" does not jitter the layout every
+   time a strategy finishes. */
+.res-run-state {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ── Resources: the strategy board ───────────────────────────────────────── */
+
+.res-board .res-row {
+  padding: 0;
+  overflow: hidden;
+}
+
+/* The row header is a <button> so a strategy can be opened from the keyboard.
+   These reset the button defaults that would otherwise fight the row layout. */
+.res-row-head {
+  display: block;
+  width: 100%;
+  padding: 11px 13px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.res-row-head:hover {
+  background: var(--bubble-user);
+}
+
+.res-row-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.res-row-head[aria-expanded='true'] {
+  background: var(--bubble-user);
+}
+
+.res-breakdown {
+  padding: 2px 13px 13px;
+  border-top: 1px solid var(--border);
+}
+
+/* ── Resources: what one strategy did on each market ─────────────────────
+   Scrolls inside itself rather than widening the page: nine columns do not fit
+   a narrow window, and a page that scrolls sideways loses the row labels. */
+
+.res-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  display: block;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.res-table th {
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+}
+
+.res-table td {
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.res-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* A stopped job is not a failed one — everything it replayed before the stop is
+   on disk and counted. Amber rather than red says that. */
+.res-job.stopped {
+  border-left-color: #d9a441;
+}
+
+.res-job.stopped b {
+  color: #d9a441;
+}

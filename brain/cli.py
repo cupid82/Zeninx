@@ -17,7 +17,7 @@ The command line.
     python -m brain data BTCUSD 15       download and cache years of candles
     python -m brain library              what is in the candle store
     python -m brain systems              the strategies that can be replayed
-    python -m brain backtest trend-pullback BTCUSD 15
+    python -m brain backtest sweep-displacement-reversal BTCUSD 15
     python -m brain runs                 past backtests
     python -m brain parity               prove the Python indicators match market.js
 
@@ -290,6 +290,55 @@ def cmd_library(args) -> int:
     return 0
 
 
+def cmd_store(args) -> int:
+    """
+    Where candles are kept, and — with --migrate — moving them there.
+
+    Migration is a copy, never a move. The disk files are left exactly where
+    they were so that a half-finished upload cannot lose a series that took a
+    minute to download; deleting them is a separate, deliberate act once the
+    listing shows the bars really did land.
+    """
+    from . import candles as candles_mod
+    from . import store as store_mod
+    from .jsonstore import read_json
+
+    state = store_mod.status()
+
+    if not args.migrate:
+        if args.json:
+            return _out(state, True)
+        print(f'\n  Backend: {state["backend"]}')
+        print(f'  {state["detail"]}\n')
+        return 0
+
+    if state['backend'] != 'mongo':
+        print(f'\n  Cannot migrate — not connected to Mongo.\n  {state["detail"]}\n')
+        return 1
+
+    folder = candles_mod.store_dir()
+    files = sorted(folder.glob('*.json')) if folder.exists() else []
+    if not files:
+        print('\n  No local candle files to migrate.\n')
+        return 0
+
+    print(f'\n  Migrating {len(files)} series to Mongo ({state["db"]})\n')
+    moved = 0
+    for path in files:
+        record = read_json(path, default=None)
+        if not record or not record.get('candles'):
+            print(f'  {path.name:<22} skipped — unreadable or empty')
+            continue
+        store_mod.save_series(record)
+        moved += 1
+        print(f'  {path.name:<22} {record.get("count", 0):>8} bars  ->  mongo')
+
+    after = store_mod.status()
+    print(f'\n  {moved} series uploaded. {after["detail"]}')
+    print(f'  Local files left in place: {folder}\n')
+    return 0
+
+
 def cmd_systems(args) -> int:
     from . import systems as systems_mod
 
@@ -388,7 +437,7 @@ def cmd_runs(args) -> int:
         return _out(rows, True)
 
     if not rows:
-        print('\n  No backtests yet.  python -m brain backtest trend-pullback BTCUSD 15\n')
+        print('\n  No backtests yet.  python -m brain backtest sweep-displacement-reversal BTCUSD 15\n')
         return 0
 
     lines = ['', f'  {len(rows)} backtests', '  ' + '─' * 72]
@@ -530,6 +579,11 @@ def build_parser() -> argparse.ArgumentParser:
     data.set_defaults(func=cmd_data)
 
     sub.add_parser('library', help='what is in the candle store').set_defaults(func=cmd_library)
+
+    store_cmd = sub.add_parser('store', help='where candles are kept (disk or Mongo)')
+    store_cmd.add_argument('--migrate', action='store_true', help='copy local candle files into Mongo')
+    store_cmd.add_argument('--json', action='store_true')
+    store_cmd.set_defaults(func=cmd_store)
     sub.add_parser('systems', help='strategies that can be replayed').set_defaults(func=cmd_systems)
     sub.add_parser('runs', help='past backtests').set_defaults(func=cmd_runs)
     sub.add_parser('parity', help='prove the Python indicators match market.js').set_defaults(func=cmd_parity)

@@ -121,19 +121,36 @@ REBALANCE_SIZE_MULTIPLE = 1.8  # "larger than the surrounding ranges"
 Change one and every strategy built on it changes its mind consistently. A backtest that is
 sensitive to the change has told you the edge was in the constant, not in the method.
 
-**What is deliberately absent.** Absorption and the confirmation half of the low volume node need
-the aggressor side of every print — delta by price, CVD, footprint, passive orders reloading on a
-heatmap. That is tick data with a buy/sell tag, and this app has OHLCV candles.
-`low_volume_nodes` finds the *location* honestly and stops there. The opening-range,
-first-presentation, power-three and macro-window strategies need an RTH session clock and a
-settlement price, and this package replays crypto, forex and futures from one candle array with
-no calendar. Coding any of them from candles would produce something that runs and means nothing.
+**What the candles cannot give you.** Absorption and the confirmation half of the low volume node
+want the aggressor side of every print — delta by price, CVD, footprint, passive orders reloading
+on a heatmap. That is tick data with a buy/sell tag, and this app has OHLCV candles.
+`low_volume_nodes` finds the *location* honestly from candle volume; `bar_delta` and `cvd`
+estimate the split from where each bar closed inside its own range and are named as proxies
+everywhere they appear. A candle-derived delta is a guess with a formula attached — good enough
+to rank bars against each other, and not the footprint. Read anything built on it as "the shape
+was there", never as "the aggression was there".
+
+The session-timed strategies — the opening range midgap, first presentation, Power Three, the
+macro windows — are computable, because candles carry a UTC open time and `patterns.calendar`
+turns those stamps into New York wall-clock minutes. Two limits are stated rather than hidden:
+the US daylight-saving rule is applied as it has stood since 2007 to every year including earlier
+ones, and a series with no usable `time` reports no calendar at all, which makes every session
+strategy stand aside rather than fire on a made-up clock. Each system carries a `needs` line —
+"1-minute candles from a market that opens at 09:30 New York", "a market that closes" — and
+Resources mode prints it beside a run that produced no trades, so an empty row reads as "wrong
+data" rather than "no edge".
 
 Two guarantees are tested rather than trusted: no detector and no system can see the future
 (every one is run over a full history and a truncated copy, and the answers at shared indices
 must match), and no system may return a stop the live account would refuse.
 
 ### The one that surprised me
+
+*The system names in the two tables below are the ones in use when the runs were made. Systems
+are now named after the document they are the code form of, so `sweep-reversal` is
+`sweep-displacement-reversal`, `ob-continuation` is `order-block-continuation` and `turtle-soup`
+is `turtle-soup-reversal`; the code and the numbers are unchanged. `trend-pullback` is now an
+engine fixture rather than one of the vault strategies.*
 
 Every system loses money on 15-minute BTC once costs are charged — including the two baselines
 that shipped before any of this. At **zero cost they are roughly break-even**; with the engine's
@@ -188,8 +205,8 @@ a different and more fixable problem than having no edge.
 
 ## Adding strategies
 
-Write markdown into `brain-data/strategies/`. There is a filled-in example at
-[EXAMPLE-trend-pullback.md](brain-data/strategies/EXAMPLE-trend-pullback.md).
+Write markdown into `brain-data/strategies/`. Any of the documents already in that folder is a
+worked example — [pullback-mastery.md](brain-data/strategies/pullback-mastery.md) is a short one.
 
 ```markdown
 ---
@@ -255,7 +272,7 @@ each one.
 | [rules.py](brain/rules.py) | propose → promote → retire |
 | [strategies.py](brain/strategies.py) | parse documents, attach trades, score |
 | [patterns.py](brain/patterns.py) | the vault's shapes as causal detectors — FVG, order block, sweep, displacement, structure shift, volume imbalance, immediate rebalance, LVN, VWAP value area, AR(1) |
-| [systems.py](brain/systems.py) | 13 executable strategies, replayable |
+| [systems.py](brain/systems.py) | 28 executable strategies, one per document, replayable |
 | [dials.py](brain/dials.py) | one bar, many opinions, averaged into a needle — 46 strategies in 4 categories, each able to say why it is quiet |
 | [quant.py](brain/quant.py) | the statistical reads — regression, Hurst, z-score, efficiency ratio, drift t, runs test — each with a measure of whether it means anything |
 | [retrieval.py](brain/retrieval.py) | BM25, so the right lesson surfaces |
