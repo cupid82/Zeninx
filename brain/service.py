@@ -262,8 +262,23 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
+            # Past replays, newest first — but only of strategies that still
+            # exist. Renaming or deleting a system leaves its old runs on disk,
+            # and a list that keeps showing them is claiming the app has
+            # strategies it does not have. The files are harmless; listing them
+            # is not.
             if url.path == '/runs':
-                self._send(200, {'runs': backtest_mod.library()})
+                known = set(systems_mod.SYSTEMS)
+
+                def current(run):
+                    parts = run.get('combined_from')
+                    if parts:
+                        # A merge is only current if everything in it still is.
+                        return all(part.get('system') in known for part in parts)
+                    return run.get('system') in known
+
+                runs = [run for run in backtest_mod.library() if current(run)]
+                self._send(200, {'runs': runs, 'total': len(runs)})
                 return
 
             # Every system on one ladder: how many work, how many do not, and
@@ -510,42 +525,57 @@ class Handler(BaseHTTPRequestHandler):
                     return
 
                 names = list(systems_mod.SYSTEMS)
-                total = len(series) * len(names)
 
                 def checkup(update, stopping):
-                    done = 0
                     ran, skipped, failed = [], [], []
                     run_ids = []
+                    done = 0
 
-                    for sym, iv, label in series:
-                        for name in names:
-                            if stopping():
-                                return {
-                                    'stopped': True,
-                                    'ran': ran, 'skipped': skipped, 'failed': failed,
-                                    'completed': done, 'total': total,
-                                }
+                    # One pass per series, every strategy asked about each bar
+                    # before moving on — see `backtest.run_many`. Replaying them
+                    # one at a time recomputes the same gap, sweep and profile
+                    # readings twenty-eight times over the same candles, which is
+                    # where a nine-minute check of one series went.
+                    for index, (sym, iv, label) in enumerate(series, start=1):
+                        where = f'{sym} {label}'
+                        head = f'{index}/{len(series)} · {where}'
+                        update(f'{head} · starting')
 
-                            done += 1
-                            update(f'{done}/{total} · {name} on {sym} {label}')
-                            try:
-                                result = backtest_mod.run(name, sym, iv)
-                            except (FileNotFoundError, ValueError) as err:
-                                # Not enough candles for this system's warm-up,
-                                # or the series went missing. A skipped row is a
-                                # fact about the data, not a failed job.
-                                skipped.append({'system': name, 'symbol': sym,
-                                                'timeframe': label, 'why': str(err)})
-                                continue
-                            except Exception as err:  # noqa: BLE001
-                                failed.append({'system': name, 'symbol': sym,
-                                               'timeframe': label, 'error': str(err)})
-                                continue
+                        def tick(bar, bars, head=head, where=where):
+                            update(f'{head} · bar {bar:,} of {bars:,}')
 
+                        try:
+                            outcome = backtest_mod.run_many(
+                                names, sym, iv, progress=tick, stopping=stopping
+                            )
+                        except FileNotFoundError as err:
+                            failed.append({'symbol': sym, 'timeframe': label, 'error': str(err)})
+                            continue
+                        except Exception as err:  # noqa: BLE001
+                            failed.append({'symbol': sym, 'timeframe': label, 'error': str(err)})
+                            continue
+
+                        # Stopped mid-pass. Nothing is saved for this series —
+                        # a partial replay is a wrong sample, not a short one —
+                        # and every series before it is already on disk.
+                        if outcome is None:
+                            return {
+                                'stopped': True,
+                                'ran': ran, 'skipped': skipped, 'failed': failed,
+                                'completed': done, 'series': len(series),
+                            }
+
+                        results, short = outcome
+                        for row in short:
+                            skipped.append({**row, 'symbol': sym, 'timeframe': label})
+
+                        update(f'{head} · saving {len(results)} results')
+                        for result in results:
                             backtest_mod.save(result)
+                            done += 1
                             run_ids.append(result['id'])
                             ran.append({
-                                'system': name,
+                                'system': result['system'],
                                 'symbol': result['symbol'],
                                 'timeframe': result['timeframe'],
                                 'trades': result['trades'],
@@ -560,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
                     return {
                         'stopped': False,
                         'ran': ran, 'skipped': skipped, 'failed': failed,
-                        'completed': done, 'total': total,
+                        'completed': done, 'series': len(series),
                         'runs': run_ids,
                     }
 

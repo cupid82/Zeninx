@@ -28,7 +28,7 @@ from . import brief as brief_mod
 from . import candles as candles_mod
 from . import dials as dials_mod
 from . import config, journal, mistakes as mistakes_mod, patterns, permutation, reflect
-from . import retrieval, rules as rules_mod, stats, strategies as strategies_mod
+from . import retrieval, rules as rules_mod, scoreboard, stats, strategies as strategies_mod
 from . import systems as systems_mod
 from .indicators import Indicators
 from .jsonstore import StoreError, read_json, write_json
@@ -193,6 +193,59 @@ class TestStats(unittest.TestCase):
 
     def test_profit_factor_is_none_not_infinity(self):
         self.assertIsNone(stats.summarise([1, 2, 3]).profit_factor)
+
+    def test_pooling_runs_matches_summarising_their_trades(self):
+        """
+        `pool` exists so the board can add up a strategy's replays without
+        opening a hundred and forty journals. It is only worth having if it
+        gives the same answer as having opened them.
+
+        Drawdown and loss streak are excluded deliberately — both depend on the
+        order trades arrived in, and there is no order that interleaves gold
+        with BTC. `pool` reports the worst any single run produced instead.
+        """
+        rng = random.Random(11)
+        groups = [
+            [round(rng.gauss(-0.2, 1.1), 4) for _ in range(400)],
+            [round(rng.gauss(0.5, 0.8), 4) for _ in range(37)],
+            [round(rng.gauss(-0.05, 1.4), 4) for _ in range(1200)],
+            [round(rng.gauss(0.1, 0.9), 4) for _ in range(3)],
+        ]
+
+        direct = stats.summarise([value for group in groups for value in group])
+        pooled = stats.pool([stats.summarise(group).to_dict() for group in groups])
+
+        for field in ('n', 'wins', 'losses', 'win_rate'):
+            self.assertEqual(getattr(direct, field), getattr(pooled, field), field)
+
+        for field in ('expectancy', 'total_r', 'avg_win', 'avg_loss', 'profit_factor',
+                      'std_dev', 'std_error', 't_stat', 'best', 'worst'):
+            self.assertAlmostEqual(
+                getattr(direct, field), getattr(pooled, field), delta=0.01, msg=field
+            )
+
+    def test_pooling_nothing_is_not_an_error(self):
+        self.assertEqual(stats.pool([]).n, 0)
+        self.assertEqual(stats.pool([{'n': 0}]).n, 0)
+
+    def test_a_small_winner_cannot_outvote_a_large_loser(self):
+        """
+        The bug this replaced: a strategy that lost over 8,255 trades on two
+        15-minute series was reported as *promising* on the strength of 29
+        trades of daily gold, because the verdict was taken from whichever
+        single run looked best.
+
+        Pooled, the big sample decides — which is the whole reason the module
+        says being wrong about a winner costs the account.
+        """
+        loser = stats.summarise([-0.5] * 2000 + [1.0] * 800).to_dict()
+        fluke = stats.summarise([1.5] * 20 + [-1.0] * 5).to_dict()
+
+        self.assertEqual(scoreboard.classify(fluke), 'working')
+        self.assertEqual(scoreboard.classify(loser), 'losing')
+        self.assertEqual(
+            scoreboard.classify(stats.pool([loser, fluke]).to_dict()), 'losing'
+        )
 
     def test_max_drawdown_by_hand(self):
         # running: 1, 0, -2, 1  -> peak 1, trough -2, drawdown 3

@@ -130,68 +130,186 @@ def run(
     label = record.get('label') or candles_mod.interval_spec(interval)['label']
     bare = record.get('symbol') or candles_mod.normalise(symbol)
 
-    journal: list[dict] = []
-    balance = starting_balance
-    position: dict | None = None
-    still_open = 0
+    costs = {
+        'commission_bps': commission_bps,
+        'slippage_bps': slippage_bps,
+        'risk_pct': risk_pct,
+    }
 
+    desk = _desk(starting_balance)
     # The last bar can never be an entry bar — there is no i+1 to fill on.
     for i in range(system.warmup, len(rows) - 1):
-        bar = rows[i]
+        _step(desk, system, rows, ind, i, bare, label, costs)
 
-        # ---- manage what is open, before looking for anything new ----------
-        if position is not None:
-            closed = _mark(position, bar, slippage_bps)
-            if closed:
-                trade, balance = _book(position, closed, balance, commission_bps, bare, label, system)
-                journal.append(trade)
-                position = None
-            else:
-                # One position at a time. No pyramiding, and no second entry
-                # while the first is still deciding.
-                continue
+    return _result(system, desk, rows, record, interval, bare, label, costs, starting_balance)
 
-        # ---- look for a new one --------------------------------------------
-        signal = system.signal(ind, i)
-        if signal is None:
+
+def run_many(
+    system_names: list[str],
+    symbol: str,
+    interval: str = '15',
+    *,
+    commission_bps: float = COMMISSION_BPS,
+    slippage_bps: float = SLIPPAGE_BPS,
+    risk_pct: float = RISK_PCT,
+    starting_balance: float = STARTING_BALANCE,
+    limit: int | None = None,
+    progress=None,
+    stopping=None,
+) -> tuple[list[dict], list[dict]] | None:
+    """
+    Replay many systems over one series in a **single pass**, and return
+    (results, skipped).
+
+    Identical arithmetic to calling `run` once per system — each system keeps
+    its own balance, its own open position and its own journal, and the bar loop
+    below is the same loop — but roughly five times faster, for two reasons that
+    are both about doing work once instead of twenty-eight times.
+
+    The indicators are built once. `Indicators` computes EMA, ATR, ADX, the
+    pivot lists and the delta series on first ask and caches them; a fresh one
+    per system pays for all of that again on the same candles.
+
+    More importantly the *detectors* are shared. Asking every system about the
+    same bar before moving on means `sweep(i)`, `structure_shift(i)`,
+    `open_gaps(i)`, `vwap_bands(i)` and the volume profile are each computed
+    once at bar i and answered from cache twenty-seven more times. Run
+    system-by-system instead and every pass recomputes them from scratch, which
+    is what made a full check of one 70,000-bar series take nine minutes.
+
+    `stopping()` is checked periodically. A stop mid-pass returns None and
+    nothing is saved for this series: a replay that covered 40,000 of 70,128
+    bars is not a shorter backtest, it is a wrong one, and saving it would put a
+    number on the board that no command reproduces.
+    """
+    record = candles_mod.load(symbol, interval)
+    if not record:
+        raise FileNotFoundError(
+            f'no candles cached for {candles_mod.normalise(symbol)} {interval}. '
+            f'Download them first: python -m brain data {symbol} {interval}'
+        )
+
+    rows = list(record.get('candles') or [])
+    if limit:
+        rows = rows[-limit:]
+
+    label = record.get('label') or candles_mod.interval_spec(interval)['label']
+    bare = record.get('symbol') or candles_mod.normalise(symbol)
+    costs = {
+        'commission_bps': commission_bps,
+        'slippage_bps': slippage_bps,
+        'risk_pct': risk_pct,
+    }
+
+    playing, skipped = [], []
+    for name in system_names:
+        system = systems_mod.get(name)
+        if len(rows) < system.warmup + 10:
+            # Not a failure — a fact about the data. Reported so the page can
+            # say "too short" rather than leaving a silent hole in the board.
+            skipped.append({
+                'system': name,
+                'why': f'{len(rows)} candles is not enough for {name}, '
+                       f'which needs at least {system.warmup + 10}',
+            })
             continue
+        playing.append(system)
 
-        entry_bar = rows[i + 1]
-        risk_currency = balance * risk_pct
+    if not playing:
+        return ([], skipped)
 
-        opened = _open(signal, entry_bar, risk_currency, slippage_bps, i + 1)
-        if opened is None:
-            continue
+    ind = Indicators(rows)
+    desks = {system.name: _desk(starting_balance) for system in playing}
+    last = len(rows) - 1
 
-        position = opened
+    for i in range(min(system.warmup for system in playing), last):
+        # Once every few hundred bars, not every bar: the check itself is cheap
+        # but a function call twenty-eight million times is not.
+        if not i % 256:
+            if stopping is not None and stopping():
+                return None
+            if progress is not None:
+                progress(i, last)
 
-    if position is not None:
-        # An unfinished trade is not evidence. Counted and reported, not booked.
-        still_open = 1
+        for system in playing:
+            if i >= system.warmup:
+                _step(desks[system.name], system, rows, ind, i, bare, label, costs)
 
+    return (
+        [
+            _result(system, desks[system.name], rows, record, interval, bare, label,
+                    costs, starting_balance)
+            for system in playing
+        ],
+        skipped,
+    )
+
+
+def _desk(starting_balance: float) -> dict:
+    """One system's balance, open position and journal during a replay."""
+    return {'balance': starting_balance, 'position': None, 'journal': []}
+
+
+def _step(desk: dict, system, rows: list[dict], ind, i: int,
+          symbol: str, timeframe: str, costs: dict) -> None:
+    """
+    One bar, for one system. The whole of the engine's decision order.
+
+    Extracted so that `run` and `run_many` cannot drift apart. A one-system
+    replay and a twenty-eight-system replay disagreeing about the same candles
+    would be the worst kind of bug here: both would look completely normal.
+    """
+    # ---- manage what is open, before looking for anything new --------------
+    if desk['position'] is not None:
+        closed = _mark(desk['position'], rows[i], costs['slippage_bps'])
+        if closed:
+            trade, desk['balance'] = _book(
+                desk['position'], closed, desk['balance'],
+                costs['commission_bps'], symbol, timeframe, system,
+            )
+            desk['journal'].append(trade)
+            desk['position'] = None
+        else:
+            # One position at a time. No pyramiding, and no second entry while
+            # the first is still deciding.
+            return
+
+    # ---- look for a new one -------------------------------------------------
+    signal = system.signal(ind, i)
+    if signal is None:
+        return
+
+    opened = _open(
+        signal, rows[i + 1], desk['balance'] * costs['risk_pct'], costs['slippage_bps'], i + 1
+    )
+    if opened is not None:
+        desk['position'] = opened
+
+
+def _result(system, desk: dict, rows: list[dict], record: dict, interval: str,
+            symbol: str, timeframe: str, costs: dict, starting_balance: float) -> dict:
+    """One finished replay, in `paper-account.json` shape."""
+    journal = desk['journal']
     summary = summarise([t['r_multiple'] for t in journal])
 
     return {
-        'id': stable_id('bt', system.name, bare, label, len(rows)),
+        'id': stable_id('bt', system.name, symbol, timeframe, len(rows)),
         'system': system.name,
         'setup_tag': system.setup_tag,
-        'symbol': bare,
+        'symbol': symbol,
         'interval': str(interval).upper(),
-        'timeframe': label,
+        'timeframe': timeframe,
         'source': record.get('source', ''),
         'proxy': record.get('proxy', ''),
         'bars': len(rows),
         'from': _iso(rows[0]['time']),
         'to': _iso(rows[-1]['time']),
         'ran_at': utcnow(),
-        'costs': {
-            'commission_bps': commission_bps,
-            'slippage_bps': slippage_bps,
-            'risk_pct': risk_pct,
-        },
+        'costs': dict(costs),
         'trades': len(journal),
-        'still_open_at_end': still_open,
-        'balance': round(balance, 2),
+        # An unfinished trade is not evidence. Counted and reported, not booked.
+        'still_open_at_end': 1 if desk['position'] is not None else 0,
+        'balance': round(desk['balance'], 2),
         'starting_balance': starting_balance,
         'record': summary.to_dict(),
         'verdict': describe_edge(summary),

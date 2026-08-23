@@ -54,6 +54,7 @@ session strategy stand aside rather than fire on a made-up clock.
 
 from __future__ import annotations
 
+import bisect
 import math
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
@@ -371,18 +372,87 @@ def open_gaps(
     return _cached(ind, ('open_gaps', i, lookback, kind), lambda: _open_gaps(ind, i, lookback, kind))
 
 
+#: How far ahead a gap's life is worked out in the one-pass table below. Any
+#: `open_gaps` call with a longer lookback than this falls back to walking the
+#: bars, so raising a caller's lookback can cost speed but can never cost
+#: correctness.
+GAP_HORIZON = 64
+
+
+def _gap_table(ind: Indicators) -> list[tuple[FairValueGap, int] | None]:
+    """
+    Every gap in the series, with the bar that consumed it.
+
+    One pass, cached. `open_gaps` was asking the same question of the same bars
+    once per lookback per strategy per bar — "did anything between here and now
+    trade through this gap" — and answering it by walking the bars every time.
+    The answer does not depend on where you are standing: a gap is consumed at
+    one specific bar, and that bar can be found once.
+
+    The forward walk is capped at GAP_HORIZON. A gap still open that far out is
+    recorded as never consumed, which is exact for every question inside the
+    horizon and is why the fallback above exists for questions outside it.
+    """
+
+    def build():
+        table: list[tuple[FairValueGap, int] | None] = [None] * ind.n
+        for j in range(2, ind.n):
+            gap = fair_value_gap(ind, j)
+            if gap is None:
+                continue
+
+            consumed = ind.n  # never, as far as this table looks
+            for k in range(j + 1, min(j + GAP_HORIZON + 1, ind.n)):
+                if gap.kind == 'bisi' and ind.lows[k] <= gap.low:
+                    consumed = k
+                    break
+                if gap.kind == 'sibi' and ind.highs[k] >= gap.high:
+                    consumed = k
+                    break
+
+            table[j] = (gap, consumed)
+        return table
+
+    return _series_cached(ind, ('gap_table',), build)
+
+
 def _open_gaps(
     ind: Indicators, i: int, lookback: int, kind: str | None
 ) -> list[FairValueGap]:
-    found: list[FairValueGap] = []
     start = max(2, i - lookback)
+
+    if lookback > GAP_HORIZON:
+        return _open_gaps_walked(ind, i, start, kind)
+
+    found: list[FairValueGap] = []
+    table = _gap_table(ind)
+
+    for j in range(i, start - 1, -1):
+        entry = table[j]
+        if entry is None:
+            continue
+        gap, consumed = entry
+        if kind and gap.kind != kind:
+            continue
+        # Consumed *at or before* now means it is not on the chart any more.
+        if consumed <= i:
+            continue
+        found.append(gap)
+
+    return found
+
+
+def _open_gaps_walked(
+    ind: Indicators, i: int, start: int, kind: str | None
+) -> list[FairValueGap]:
+    """The original walk, for lookbacks past the table's horizon."""
+    found: list[FairValueGap] = []
 
     for j in range(i, start - 1, -1):
         gap = fair_value_gap(ind, j)
         if gap is None or (kind and gap.kind != kind):
             continue
 
-        # Any bar after the gap that traded clean through it consumes it.
         consumed = False
         for k in range(j + 1, i + 1):
             if gap.kind == 'bisi' and ind.lows[k] <= gap.low:
@@ -420,6 +490,13 @@ def order_block(ind: Indicators, i: int, direction: str, lookback: int = 30) -> 
     if direction not in ('bullish', 'bearish'):
         raise ValueError(f'direction must be bullish or bearish, got {direction!r}')
 
+    return _cached(
+        ind, ('order_block', i, direction, lookback),
+        lambda: _order_block(ind, i, direction, lookback),
+    )
+
+
+def _order_block(ind: Indicators, i: int, direction: str, lookback: int) -> OrderBlock | None:
     against = is_down if direction == 'bullish' else is_up
 
     # Find the newest candle that closed against the move. Bar `i` itself is
@@ -616,11 +693,24 @@ def _pivots(ind: Indicators, side: str) -> list[int]:
 
 
 def _pivots_in(ind: Indicators, side: str, i: int, lookback: int) -> list[tuple[int, float]]:
-    """Confirmed pivots in `[i - lookback, i - SWING_SPAN]`, newest first."""
+    """
+    Confirmed pivots in `[i - lookback, i - SWING_SPAN]`, newest first.
+
+    Sliced by binary search rather than filtered. The pivot list covers the
+    whole series and a 70,000-bar series has thousands of them; walking all of
+    them to keep the forty in the window turns the cheapest call in the module
+    into the most expensive one, on every bar, for every strategy that asks.
+    """
     values = ind.highs if side == 'high' else ind.lows
     start = max(SWING_SPAN, i - lookback)
     newest = i - SWING_SPAN
-    return [(j, values[j]) for j in reversed(_pivots(ind, side)) if start <= j <= newest]
+    if newest < start:
+        return []
+
+    found = _pivots(ind, side)
+    left = bisect.bisect_left(found, start)
+    right = bisect.bisect_right(found, newest)
+    return [(j, values[j]) for j in reversed(found[left:right])]
 
 
 def _swing_highs(ind: Indicators, i: int, lookback: int) -> list[tuple[int, float]]:

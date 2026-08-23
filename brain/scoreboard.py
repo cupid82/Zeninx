@@ -25,11 +25,26 @@ while calling one *working* additionally demands t >= 2. Being wrong about a
 loser costs a strategy you could have rewritten. Being wrong about a winner
 costs the account.
 
-A system with several runs is judged on its best one, and how many it has is
-reported alongside. Judging on the average would let one deliberately hostile
-timeframe bury a method that works on the timeframe it was written for. Every
-run is still returned under `runs_detail`, so the page can show what the same
-strategy did on BTCUSD and on EURUSD side by side rather than only the winner.
+A system with several runs is judged on **all of them at once** — the trades
+pooled, the verdict taken on the total. That is a correction. This module used
+to judge a system on its best run, with a note warning that ranking a small
+sample above a large one "would let any system launder a real failure behind a
+fluke on some other timeframe". The ranking did exactly that: it put `promising`
+above `losing`, so a method that lost 8,255 trades across two 15-minute series
+was reported as promising on the strength of 29 trades of daily gold.
+
+The pooled figures are exact, not averaged — see `stats.pool`. Total R over
+total trades is the expectancy; the variance adds each run's own spread to the
+spread between them. Two figures cannot be pooled because they depend on the
+order the trades arrived in, and there is no order that interleaves gold with
+BTC: `max_drawdown_r` and `longest_loss_streak` are reported as the worst any
+single run produced, which is a real number about a real market.
+
+What the old rule was protecting is kept, and kept where it belongs: a method
+written for daily gold should not be buried by a hostile 15-minute series. Every
+run is returned under `runs_detail` and the page shows them side by side, so
+"loses overall, works on XAUUSD 1D" is visible on the row rather than being the
+headline the row leads with.
 
 Won and lost are reported as counts, not only as a rate. "38.9% won" and
 "1,169 won, 1,836 lost" are the same fact, and the second is the one that tells
@@ -39,6 +54,7 @@ you whether the first is worth reading.
 from __future__ import annotations
 
 from . import backtest, strategies, systems
+from .stats import pool
 
 
 def _run_row(run: dict) -> dict:
@@ -71,16 +87,6 @@ MIN_TRADES_TO_JUDGE = 20
 #: t-statistic a positive expectancy must clear to be called working rather
 #: than promising. Also `stats.describe_edge`.
 MIN_T_STAT = 2.0
-
-#: Evidence quality, worst to best. Used to pick which of a system's runs
-#: represents it.
-#:
-#: `losing` sits ABOVE `unproven` here, which looks wrong for one second and is
-#: the whole point: a verdict of "loses money over 1,601 trades" is a stronger
-#: piece of evidence than "made money over 9", so the big losing run is the one
-#: that should speak for the system. Ranking the small sample higher would let
-#: any system launder a real failure behind a fluke on some other timeframe.
-RANK = ['untested', 'unproven', 'losing', 'promising', 'working']
 
 #: Presentation order, which is a different question — it puts the actionable
 #: failures at the top rather than burying them under the winners.
@@ -134,24 +140,17 @@ def classify(record: dict | None) -> str:
     return 'working'
 
 
-def _best(runs: list[dict]) -> dict | None:
+def _largest(runs: list[dict]) -> dict | None:
     """
-    The run that best represents the system.
+    The run with the most trades — the one the detail panel opens on.
 
-    Ranked on RANK, not ORDER — see the note there. A judged run always
-    outranks an unjudged one, so a 1,601-trade loss speaks for the system over
-    a 9-trade sample that happened to end green. Expectancy breaks ties within
-    a bucket.
+    Not a verdict any more; the verdict comes from all the runs pooled. This
+    only decides which single replay is worth linking to, and the biggest
+    sample is the most informative one to read.
     """
     if not runs:
         return None
-    return max(
-        runs,
-        key=lambda run: (
-            RANK.index(classify(run.get('record'))),
-            (run.get('record') or {}).get('expectancy') or -99,
-        ),
-    )
+    return max(runs, key=lambda run: (run.get('record') or {}).get('n') or 0)
 
 
 def build() -> dict:
@@ -181,9 +180,10 @@ def build() -> dict:
     rows = []
     for name, system in systems.SYSTEMS.items():
         runs = by_system.get(name, [])
-        best = _best(runs)
-        record = (best or {}).get('record') or {}
-        verdict = classify(record) if best else 'untested'
+        biggest = _largest(runs)
+        # Everything this strategy has ever been replayed on, added together.
+        record = pool([run.get('record') or {} for run in runs]).to_dict()
+        verdict = classify(record)
         document = documents.get(name)
 
         rows.append(
@@ -199,9 +199,9 @@ def build() -> dict:
                 'verdict': verdict,
                 'label': LABELS[verdict],
                 'runs': len(runs),
-                'best_run': (best or {}).get('id', ''),
-                'symbol': (best or {}).get('symbol', ''),
-                'timeframe': (best or {}).get('timeframe', ''),
+                'best_run': (biggest or {}).get('id', ''),
+                'symbol': (biggest or {}).get('symbol', ''),
+                'timeframe': (biggest or {}).get('timeframe', ''),
                 'trades': record.get('n') or 0,
                 'wins': record.get('wins') or 0,
                 'losses': record.get('losses') or 0,

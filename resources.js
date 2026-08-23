@@ -51,6 +51,10 @@ let runs = [];     // past backtests
 let board = null;  // the last scoreboard, so a row can expand without refetching
 let polling = null;
 let checking = false;
+let showAllRuns = false;
+
+/** How much of the replay log to show before it becomes the whole page. */
+const RUNS_SHOWN = 10;
 
 /* ---------------- brain status ---------------- */
 
@@ -165,10 +169,11 @@ async function loadScoreboard() {
     .join(', ');
 
   $('score-note').innerHTML =
-    `<b>Working</b> means positive expectancy that clears t ≥ ${minT} — the only bucket worth ` +
-    `real money. <b>Losing</b> is called on the sign of expectancy alone, deliberately: being ` +
-    `wrong about a loser costs a rewrite, being wrong about a winner costs the account. ` +
-    `Under ${minTrades} trades no verdict is offered at all.` +
+    `Each row is <b>everything that strategy has been replayed on, added together</b> — open one ` +
+    `to see the markets separately. <b>Working</b> means positive expectancy that clears ` +
+    `t ≥ ${minT}, the only bucket worth real money. <b>Losing</b> is called on the sign of ` +
+    `expectancy alone, deliberately: being wrong about a loser costs a rewrite, being wrong ` +
+    `about a winner costs the account. Under ${minTrades} trades no verdict is offered at all.` +
     (where ? ` Replayed so far on ${esc(where)} — a verdict is only ever about the markets it was measured on.` : '');
 
   renderCoverage(board.documented);
@@ -209,8 +214,15 @@ function scoreRow(row) {
           )}</span>
           <b>${esc(row.title)}</b>
           <span class="res-dim">${esc(row.system)}</span>
-          ${row.symbol ? `<span class="res-tag">${esc(row.symbol)} ${esc(row.timeframe)}</span>` : ''}
-          ${row.runs > 1 ? `<span class="res-tag">${row.runs} markets</span>` : ''}
+          ${
+            row.runs
+              ? `<span class="res-tag">${
+                  row.runs === 1
+                    ? `${esc(row.symbol)} ${esc(row.timeframe)}`
+                    : `${row.runs} series`
+                }</span>`
+              : ''
+          }
         </div>
         <div class="res-row-meta">${record}</div>
       </button>
@@ -221,10 +233,11 @@ function scoreRow(row) {
 /**
  * Open one strategy and show every market it was replayed on.
  *
- * The headline verdict is the *best* run — see scoreboard.py — so the row on
- * its own can hide that a method works on gold and not on BTC. This is where
- * that is visible, and it is the reason the runs are shipped with the board
- * rather than fetched per click.
+ * The headline is every run pooled — see scoreboard.py — which is the honest
+ * answer to "does this work" and is deliberately not the whole story: a method
+ * can lose overall and still hold up on the one timeframe it was written for.
+ * This is where that is visible, and it is why the runs are shipped with the
+ * board rather than fetched per click.
  */
 function toggleSystem(name) {
   const box = $(`by-${name}`);
@@ -375,14 +388,29 @@ async function loadSystems() {
 
 /* ---------------- backtests ---------------- */
 
+/**
+ * The replay log — newest first, and deliberately short.
+ *
+ * Checking 28 strategies against 5 series produces 140 runs, and a list of all
+ * of them is the longest thing on the page by a wide margin. It is also the
+ * least useful: the board above already shows every strategy once, with its
+ * verdict and a per-market breakdown. This is the audit trail, so it shows the
+ * recent end of it and says how much more there is.
+ */
 async function loadRuns() {
   const payload = await api('/runs');
   runs = payload.runs || [];
 
-  $('runs-count').textContent = runs.length ? `${runs.length}` : '';
+  const shown = showAllRuns ? runs : runs.slice(0, RUNS_SHOWN);
+
+  $('runs-count').textContent = runs.length
+    ? runs.length > shown.length
+      ? `${shown.length} of ${runs.length}`
+      : `${runs.length}`
+    : '';
 
   $('runs').innerHTML = runs.length
-    ? runs
+    ? shown
         .map((row) => {
           const record = row.record || {};
           // A real button rather than a div with a listener: these open a panel,
@@ -404,12 +432,21 @@ async function loadRuns() {
             <div class="res-verdict">${esc(row.verdict || '')}</div>
           </button>`;
         })
-        .join('')
+        .join('') +
+      (runs.length > shown.length
+        ? `<button type="button" class="res-more" id="runs-more">
+             show all ${runs.length} replays</button>`
+        : '')
     : '<p class="res-empty">No backtests yet.</p>';
 
   for (const el of document.querySelectorAll('[data-run]')) {
     el.addEventListener('click', () => showRun(el.dataset.run));
   }
+
+  $('runs-more')?.addEventListener('click', () => {
+    showAllRuns = true;
+    loadRuns();
+  });
 }
 
 async function showRun(id) {
@@ -662,8 +699,8 @@ $('parity-btn').addEventListener('click', async () => {
 
 /* ---------------- boot ---------------- */
 
-(async function boot() {
-  await Promise.all([
+const loadAll = () =>
+  Promise.all([
     loadStatus(),
     loadStore(),
     loadScoreboard(),
@@ -671,6 +708,27 @@ $('parity-btn').addEventListener('click', async () => {
     loadSystems(),
     loadRuns(),
   ]);
+
+/**
+ * The brain is a subprocess the Node server starts, and Python takes a second
+ * or two to import. Opening this page in that window used to leave the library
+ * and both series pickers empty until a manual reload — the page had asked
+ * once, been told nothing, and had no reason to ask again.
+ *
+ * So it asks again, a few times, and only while the answer is still "not up".
+ * A brain that is genuinely absent settles into the message saying so rather
+ * than retrying forever.
+ */
+(async function boot() {
+  await loadAll();
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const health = await api('/health');
+    if (health.ok) break;
+    await new Promise((wake) => setTimeout(wake, 1200));
+    await loadAll();
+  }
+
   // Something may already be running from a previous visit to this page.
   pollJobs();
 })();

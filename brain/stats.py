@@ -21,6 +21,7 @@ def _round(value: float | None, places: int = 3) -> float | None:
     return None if value is None else round(value, places)
 
 
+
 @dataclass
 class Summary:
     """What a set of trades adds up to."""
@@ -87,6 +88,75 @@ def summarise(r_multiples: list[float]) -> Summary:
         best=_round(max(values)),
         worst=_round(min(values)),
         longest_loss_streak=longest_loss_streak(values),
+    )
+
+
+def pool(records: list[dict]) -> Summary:
+    """
+    Add several track records together into the one they amount to.
+
+    Takes the `Summary.to_dict()` of each run rather than the trades, because
+    the run files on disk keep their journals and the boards that need this
+    read metadata only — loading a hundred and forty journals to answer "how did
+    this strategy do overall" would cost seconds on every page load.
+
+    Everything here is exact given rounded inputs. The mean is total R over
+    total trades; the variance is the standard pooled form, which adds each
+    run's own spread to the spread *between* the runs:
+
+        s^2 = [ sum (n_i - 1) s_i^2  +  sum n_i (m_i - m)^2 ] / (N - 1)
+
+    Two figures are not poolable and are reported as the worst any single run
+    produced rather than silently invented: `max_drawdown_r` and
+    `longest_loss_streak` both depend on the order trades arrived in, and there
+    is no order that interleaves gold with BTC.
+    """
+    live = [r for r in records if r and (r.get('n') or 0) > 0]
+    if not live:
+        return summarise([])
+
+    n = sum(r['n'] for r in live)
+    total_r = sum(r.get('total_r') or 0.0 for r in live)
+    wins = sum(r.get('wins') or 0 for r in live)
+    losses = sum(r.get('losses') or 0 for r in live)
+    mean = total_r / n
+
+    # Gross win and gross loss, rebuilt from the averages that were kept.
+    gross_win = sum((r.get('avg_win') or 0.0) * (r.get('wins') or 0) for r in live)
+    gross_loss = abs(sum((r.get('avg_loss') or 0.0) * (r.get('losses') or 0) for r in live))
+
+    if n > 1:
+        spread = 0.0
+        for r in live:
+            count = r['n']
+            deviation = r.get('std_dev') or 0.0
+            centre = r.get('expectancy')
+            centre = mean if centre is None else centre
+            spread += (count - 1) * deviation * deviation + count * (centre - mean) ** 2
+        variance = spread / (n - 1)
+        deviation = math.sqrt(variance) if variance > 0 else 0.0
+    else:
+        deviation = 0.0
+
+    std_error = deviation / math.sqrt(n) if n > 1 and deviation > 0 else None
+
+    return Summary(
+        n=n,
+        expectancy=_round(mean),
+        total_r=round(total_r, 3),
+        win_rate=_round(wins / n * 100, 1),
+        wins=wins,
+        losses=losses,
+        avg_win=_round(gross_win / wins) if wins else None,
+        avg_loss=_round(-gross_loss / losses) if losses else None,
+        profit_factor=_round(gross_win / gross_loss, 2) if gross_loss > 0 else None,
+        std_dev=_round(deviation),
+        std_error=_round(std_error),
+        t_stat=_round(mean / std_error) if std_error else None,
+        max_drawdown_r=round(max(r.get('max_drawdown_r') or 0.0 for r in live), 3),
+        best=_round(max((r.get('best') for r in live if r.get('best') is not None), default=None)),
+        worst=_round(min((r.get('worst') for r in live if r.get('worst') is not None), default=None)),
+        longest_loss_streak=max(r.get('longest_loss_streak') or 0 for r in live),
     )
 
 

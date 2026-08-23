@@ -3288,3 +3288,27 @@ a.news-cal-title:hover {
 .res-job.stopped b {
   color: #d9a441;
 }
+
+/* "show all N replays" — the log is truncated by default, so the way to the
+   rest of it has to be visible rather than implied. */
+.res-more {
+  width: 100%;
+  padding: 9px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.res-more:hover {
+  border-color: var(--accent);
+  color: inherit;
+}
+
+.res-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

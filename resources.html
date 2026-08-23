@@ -104,13 +104,15 @@
       <!-- ─────────────  step 2  ───────────── -->
       <section class="res-section">
         <div class="res-section-head">
-          <h2><span class="res-step">2</span> Replay a strategy over it</h2>
+          <h2><span class="res-step">2</span> Replay one strategy on its own</h2>
           <span class="res-count" id="runs-count"></span>
         </div>
         <p class="res-note">
-          The series list below holds <b>only what you downloaded in step 1</b> — if a timeframe
-          is missing, that is why. A signal on one bar fills at the next bar's open, stops win
-          tied bars, and both commission and slippage are charged. Every run learns in its own
+          For one strategy at a time. <b>Start</b>, above, does all of them at once and is the
+          faster way — this is here for when you want a single replay and the rules it learned.
+          The series list holds <b>only what you downloaded in step 1</b>; if a timeframe is
+          missing, that is why. A signal on one bar fills at the next bar's open, stops win tied
+          bars, and both commission and slippage are charged. Every run learns in its own
           sandbox; the model's live rule book is never written to from here.
         </p>
 
