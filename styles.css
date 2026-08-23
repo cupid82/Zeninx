@@ -3312,3 +3312,85 @@ a.news-cal-title:hover {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ── Resources: the chart picker ─────────────────────────────────────────
+   Two rows of chips rather than two dropdowns. There are five charts and two
+   timeframes; a select box hides nine of those behind a click, and the whole
+   page is about which one is chosen. */
+
+.res-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.2rem;
+  margin-bottom: 0.7rem;
+}
+
+.res-charts,
+.res-frames {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.res-frames {
+  padding-left: 1rem;
+  border-left: 1px solid var(--border);
+}
+
+.res-choice {
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+}
+
+.res-choice:hover {
+  color: inherit;
+  border-color: var(--accent);
+}
+
+.res-choice.on {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.res-choice:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The download button sits beside Start but must not compete with it. */
+.res-second {
+  padding: 0.42rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.res-second:hover:not(:disabled) {
+  color: inherit;
+  border-color: var(--accent);
+}
+
+.res-second:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.res-second:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

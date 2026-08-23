@@ -468,6 +468,14 @@ to each row. The three generic baselines that used to sit in that list — a tre
 Donchian breakout, an RSI reversion — were never from the vault; they are engine fixtures now,
 kept in `systems.BASELINES` for the test suite and shown nowhere.
 
+Resources mode is scoped to **one chart at a time**: five symbols (BTCUSD, ETHUSD, XAUUSD,
+EURUSD, GBPUSD) at 5m or 15m, picked at the top of the page. Press Start and all 28 are replayed
+over that series in a single pass — 28 strategies in, 28 results out, each with its trade count,
+wins, losses and win rate. Change the chart and the whole board changes with it, because a
+verdict is only ever about the market it was measured on. Binance serves two years of 5-minute
+crypto; Yahoo caps intraday at sixty days, so the gold and forex charts are a much smaller
+sample and the page says so on the row.
+
 Two sections in every document earn their place:
 
 - **Not defined** — what the source never gave a rule for. "Displacement" is the gate on every

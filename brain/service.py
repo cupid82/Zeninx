@@ -18,9 +18,9 @@ Learning from history — what the Resources mode drives:
 
     GET  /library                         cached candle series
     GET  /systems                         strategies that can be replayed
-    POST /checkup                         replay every strategy over every series
+    GET  /watchlist                       the charts the lab offers
+    POST /checkup?symbol=&interval=       replay every strategy over one chart
     POST /stop                            ask running jobs to stop
-    GET  /runs                            past backtests
     GET  /run?id=…                        one run, with the rules it produced
     GET  /parity                          do the Python indicators still match market.js
     GET  /jobs                            long-running work, with progress
@@ -262,31 +262,39 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
-            # Past replays, newest first — but only of strategies that still
-            # exist. Renaming or deleting a system leaves its old runs on disk,
-            # and a list that keeps showing them is claiming the app has
-            # strategies it does not have. The files are harmless; listing them
-            # is not.
-            if url.path == '/runs':
-                known = set(systems_mod.SYSTEMS)
-
-                def current(run):
-                    parts = run.get('combined_from')
-                    if parts:
-                        # A merge is only current if everything in it still is.
-                        return all(part.get('system') in known for part in parts)
-                    return run.get('system') in known
-
-                runs = [run for run in backtest_mod.library() if current(run)]
-                self._send(200, {'runs': runs, 'total': len(runs)})
-                return
-
-            # Every system on one ladder: how many work, how many do not, and
-            # which written strategies were never in the running at all.
+            # Every strategy on one chart: how it did, how many trades it
+            # took, and how many of them won.
             if url.path == '/scoreboard':
                 from . import scoreboard as scoreboard_mod
 
-                self._send(200, scoreboard_mod.build())
+                symbol = one('symbol')
+                if not symbol:
+                    self._send(400, {'error': 'pass ?symbol= and ?interval='})
+                    return
+
+                self._send(200, scoreboard_mod.build(symbol, one('interval', '15')))
+                return
+
+            # The charts the lab offers, and whether each one is downloaded yet.
+            if url.path == '/watchlist':
+                have = {
+                    (row['symbol'], str(row['interval'])): row
+                    for row in candles_mod.library()
+                }
+                charts = []
+                for chart in candles_mod.watchlist():
+                    stored = have.get((chart['symbol'], chart['interval']))
+                    charts.append({
+                        **chart,
+                        'downloaded': stored is not None,
+                        'bars': (stored or {}).get('count') or 0,
+                        'from': (stored or {}).get('from', ''),
+                        'to': (stored or {}).get('to', ''),
+                        'days': (stored or {}).get('days') or 0,
+                        'note': (stored or {}).get('note', ''),
+                        'proxy': (stored or {}).get('proxy', ''),
+                    })
+                self._send(200, {'charts': charts})
                 return
 
             # Which backend candles are on, and how full it is.
@@ -442,164 +450,77 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
-            if url.path == '/compare':
+            # Replay every strategy over ONE chart at ONE timeframe.
+            #
+            # This is the Start button, and the scope is the point: 28
+            # strategies in, 28 results out, every one of them about the series
+            # you picked. One pass over the candles serves all of them — see
+            # `backtest.run_many` — so it costs about what a single replay used
+            # to cost on its own.
+            if url.path == '/checkup':
                 symbol = one('symbol')
                 interval = one('interval', '15')
                 if not symbol:
-                    self._send(400, {'error': 'pass ?symbol='})
+                    self._send(400, {'error': 'pass ?symbol= and ?interval='})
                     return
 
-                def compare(update, stopping):
-                    run_ids = []
-                    ranked = []
-                    for name in systems_mod.SYSTEMS:
-                        if stopping():
-                            break
-                        update(f'replaying {name}')
-                        result = backtest_mod.run(name, symbol, interval)
-                        backtest_mod.save(result)
-                        run_ids.append(result['id'])
-                        ranked.append(
-                            {
-                                'system': name,
-                                'trades': result['trades'],
-                                'expectancy': result['record'].get('expectancy'),
-                                'win_rate': result['record'].get('win_rate'),
-                                'verdict': result['verdict'],
-                                'id': result['id'],
-                            }
-                        )
-
-                    update('merging and learning')
-                    merged = backtest_mod.combine(
-                        run_ids, name=f'compare-{candles_mod.normalise(symbol)}-{interval}'.lower()
-                    )
-                    report = backtest_mod.learn(merged)
-                    found = backtest_mod.learned_rules(merged)
-
-                    return {
-                        'id': merged,
-                        'ranked': ranked,
-                        'trades': report['trades'],
-                        'verdict': report['verdict'],
-                        'rules': [r for r in found if r.get('state') == 'active'],
-                        # The rules only a comparison can produce: one setup
-                        # measured against the others on the same candles.
-                        'cohort_rules': [
-                            r
-                            for r in found
-                            if r.get('state') == 'active' and str(r.get('code', '')).startswith('losing_')
-                        ],
-                    }
-
-                self._send(
-                    200,
-                    _start_job('backtest', f'comparing every system on {candles_mod.normalise(symbol)} {interval}', compare),
-                )
-                return
-
-            # Replay every strategy over every series that has been downloaded.
-            #
-            # This is the Start button. `/backtest` answers "how did this one do
-            # on this symbol" and `/compare` answers it for one symbol; neither
-            # answers the question the scoreboard is for, which is "of
-            # everything I have written, what survives, and on which market".
-            # Cheaper than it looks: the work is one pass per system per series
-            # and each result is saved as it lands, so stopping half way leaves
-            # a smaller scoreboard rather than none.
-            if url.path == '/checkup':
-                symbol = one('symbol')
-                interval = one('interval')
-
-                library = candles_mod.library()
-                # The label travels with the pair so progress reads "BTCUSD 15m"
-                # rather than "BTCUSD 15" — the same words the picker used.
-                series = [
-                    (row['symbol'], row['interval'], row.get('label') or row['interval'])
-                    for row in library
-                    if not symbol or (row['symbol'] == candles_mod.normalise(symbol)
-                                      and (not interval or str(row['interval']) == interval))
-                ]
-                if not series:
-                    self._send(400, {'error': 'no candles downloaded yet — do step 1 first'})
+                bare = candles_mod.normalise(symbol)
+                label = candles_mod.interval_spec(interval)['label']
+                if not candles_mod.load(bare, interval):
+                    self._send(400, {
+                        'error': f'no candles for {bare} {label} — download it first',
+                    })
                     return
 
                 names = list(systems_mod.SYSTEMS)
 
                 def checkup(update, stopping):
-                    ran, skipped, failed = [], [], []
-                    run_ids = []
-                    done = 0
+                    update('reading the candles')
 
-                    # One pass per series, every strategy asked about each bar
-                    # before moving on — see `backtest.run_many`. Replaying them
-                    # one at a time recomputes the same gap, sweep and profile
-                    # readings twenty-eight times over the same candles, which is
-                    # where a nine-minute check of one series went.
-                    for index, (sym, iv, label) in enumerate(series, start=1):
-                        where = f'{sym} {label}'
-                        head = f'{index}/{len(series)} · {where}'
-                        update(f'{head} · starting')
+                    def tick(bar, bars):
+                        update(f'bar {bar:,} of {bars:,}')
 
-                        def tick(bar, bars, head=head, where=where):
-                            update(f'{head} · bar {bar:,} of {bars:,}')
+                    outcome = backtest_mod.run_many(
+                        names, bare, interval, progress=tick, stopping=stopping
+                    )
 
-                        try:
-                            outcome = backtest_mod.run_many(
-                                names, sym, iv, progress=tick, stopping=stopping
-                            )
-                        except FileNotFoundError as err:
-                            failed.append({'symbol': sym, 'timeframe': label, 'error': str(err)})
-                            continue
-                        except Exception as err:  # noqa: BLE001
-                            failed.append({'symbol': sym, 'timeframe': label, 'error': str(err)})
-                            continue
+                    # Stopped mid-pass. Nothing is saved: a replay that covered
+                    # 40,000 of 70,128 bars is not a shorter backtest, it is a
+                    # wrong one, and no command reproduces it.
+                    if outcome is None:
+                        return {'stopped': True, 'symbol': bare, 'timeframe': label}
 
-                        # Stopped mid-pass. Nothing is saved for this series —
-                        # a partial replay is a wrong sample, not a short one —
-                        # and every series before it is already on disk.
-                        if outcome is None:
-                            return {
-                                'stopped': True,
-                                'ran': ran, 'skipped': skipped, 'failed': failed,
-                                'completed': done, 'series': len(series),
-                            }
+                    results, short = outcome
+                    update(f'saving {len(results)} results')
 
-                        results, short = outcome
-                        for row in short:
-                            skipped.append({**row, 'symbol': sym, 'timeframe': label})
-
-                        update(f'{head} · saving {len(results)} results')
-                        for result in results:
-                            backtest_mod.save(result)
-                            done += 1
-                            run_ids.append(result['id'])
-                            ran.append({
-                                'system': result['system'],
-                                'symbol': result['symbol'],
-                                'timeframe': result['timeframe'],
-                                'trades': result['trades'],
-                                'wins': result['record'].get('wins'),
-                                'losses': result['record'].get('losses'),
-                                'win_rate': result['record'].get('win_rate'),
-                                'expectancy': result['record'].get('expectancy'),
-                                'verdict': result['verdict'],
-                                'id': result['id'],
-                            })
+                    ran = []
+                    for result in results:
+                        backtest_mod.save(result)
+                        ran.append({
+                            'system': result['system'],
+                            'trades': result['trades'],
+                            'wins': result['record'].get('wins'),
+                            'losses': result['record'].get('losses'),
+                            'win_rate': result['record'].get('win_rate'),
+                            'expectancy': result['record'].get('expectancy'),
+                            'verdict': result['verdict'],
+                            'id': result['id'],
+                        })
 
                     return {
                         'stopped': False,
-                        'ran': ran, 'skipped': skipped, 'failed': failed,
-                        'completed': done, 'series': len(series),
-                        'runs': run_ids,
+                        'symbol': bare,
+                        'timeframe': label,
+                        'ran': ran,
+                        'skipped': short,
+                        'completed': len(ran),
+                        'total': len(names),
                     }
 
-                job_label = (
-                    f'checking {len(names)} strategies on {len(series)} series'
-                    if len(series) > 1
-                    else f'checking {len(names)} strategies on {series[0][0]} {series[0][2]}'
+                self._send(
+                    200,
+                    _start_job('backtest', f'{len(names)} strategies on {bare} {label}', checkup),
                 )
-                self._send(200, _start_job('backtest', job_label, checkup))
                 return
 
             # The Stop button. Cooperative — see `_start_job`.

@@ -64,17 +64,65 @@ PAGE_PAUSE_S = 0.15
 
 #: Interval codes, matching market.js so a study and the live chart mean the
 #: same thing by "15". `minutes` is what turns a bar count into a date range.
+#: `yahoo_days` is how far back Yahoo will serve that interval, and asking for
+#: more is not merely pointless — it is a 422. This used to be documented as
+#: "Yahoo silently truncates", which was true once and is not any more, and the
+#: difference between truncating and refusing is the difference between a short
+#: series and no series at all.
+#:
+#: Binance has no such limit and ignores the field: it serves every bar back to
+#: listing, which is why the crypto charts carry two years of 5-minute candles
+#: and gold carries two months.
 INTERVALS = {
-    '1': {'label': '1m', 'binance': '1m', 'yahoo': '1m', 'minutes': 1},
-    '5': {'label': '5m', 'binance': '5m', 'yahoo': '5m', 'minutes': 5},
-    '15': {'label': '15m', 'binance': '15m', 'yahoo': '15m', 'minutes': 15},
-    '30': {'label': '30m', 'binance': '30m', 'yahoo': '30m', 'minutes': 30},
-    '60': {'label': '1h', 'binance': '1h', 'yahoo': '60m', 'minutes': 60},
+    '1': {'label': '1m', 'binance': '1m', 'yahoo': '1m', 'minutes': 1, 'yahoo_days': 7},
+    '5': {'label': '5m', 'binance': '5m', 'yahoo': '5m', 'minutes': 5, 'yahoo_days': 60},
+    '15': {'label': '15m', 'binance': '15m', 'yahoo': '15m', 'minutes': 15, 'yahoo_days': 60},
+    '30': {'label': '30m', 'binance': '30m', 'yahoo': '30m', 'minutes': 30, 'yahoo_days': 60},
+    '60': {'label': '1h', 'binance': '1h', 'yahoo': '60m', 'minutes': 60, 'yahoo_days': 730},
     # Yahoo has no 4h bar. Fetch 1h and fold, exactly as market.js does.
-    '240': {'label': '4h', 'binance': '4h', 'yahoo': '60m', 'minutes': 240, 'fold_from': 4},
+    '240': {'label': '4h', 'binance': '4h', 'yahoo': '60m', 'minutes': 240, 'fold_from': 4,
+            'yahoo_days': 730},
     'D': {'label': '1D', 'binance': '1d', 'yahoo': '1d', 'minutes': 1440},
     'W': {'label': '1W', 'binance': '1w', 'yahoo': '1wk', 'minutes': 10080},
 }
+
+
+#: The charts Resources mode offers, and nothing else.
+#:
+#: A short fixed list rather than "whatever happens to be downloaded". The board
+#: answers "how did my strategies do on *this* chart", so the chart has to be
+#: something you choose deliberately — and a picker with everything anyone ever
+#: downloaded in it is how you end up reading a verdict about a series you
+#: forgot you had.
+#:
+#: Two crypto pairs from Binance, which serve complete history, and three from
+#: Yahoo, which does not: see WATCH_INTERVALS.
+WATCHLIST = ['BTCUSD', 'ETHUSD', 'XAUUSD', 'EURUSD', 'GBPUSD']
+
+#: …and the timeframes offered for them. Five and fifteen minutes is where every
+#: strategy in the vault is actually written to be traded; the daily bars that
+#: used to be here produced ten-trade samples that no verdict can be taken from.
+#:
+#: The honest caveat, which the page repeats: Binance serves years of intraday
+#: history, and Yahoo caps it at roughly 60 days no matter what is asked for. So
+#: BTCUSD and ETHUSD get two years of 5m bars and gold and the forex pairs get
+#: two months. That is a real difference in how much a verdict is worth, not a
+#: cosmetic one.
+WATCH_INTERVALS = ['5', '15']
+
+
+def watchlist() -> list[dict]:
+    """Every chart and timeframe the mode offers, whether downloaded or not."""
+    return [
+        {
+            'symbol': symbol,
+            'interval': interval,
+            'label': INTERVALS[interval]['label'],
+            'source': route(symbol)['source'],
+        }
+        for symbol in WATCHLIST
+        for interval in WATCH_INTERVALS
+    ]
 
 
 def interval_spec(interval: str) -> dict:
@@ -199,11 +247,20 @@ def _from_binance(ticker: str, spec: dict, start_ms: int, progress=None) -> list
 
 def _from_yahoo(ticker: str, spec: dict, start_ms: int) -> list[dict]:
     """
-    One request. Yahoo serves the whole window it is willing to give at once,
-    and silently truncates rather than erroring when the window is too wide for
-    the interval — which is why `coverage()` reports what actually arrived
-    instead of what was asked for.
+    One request, for a window Yahoo will actually serve.
+
+    The start is clamped to `yahoo_days` for the interval. Asking for two years
+    of 5-minute bars returns HTTP 422 — not a short series, no series — and a
+    caller that asked for two years of gold would otherwise get an error rather
+    than the sixty days that were always the real answer.
+
+    `coverage()` still reports what arrived rather than what was asked for,
+    because the clamp is an upper bound and a thin ticker can return less.
     """
+    if spec.get('yahoo_days'):
+        earliest = int((time.time() - spec['yahoo_days'] * 86400) * 1000)
+        start_ms = max(start_ms, earliest)
+
     url = (
         f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}'
         f'?interval={spec["yahoo"]}&period1={start_ms // 1000}&period2={int(time.time())}'
@@ -276,8 +333,10 @@ def download(symbol: str, interval: str = '15', years: float = 3.0, progress=Non
     """
     Fetch and cache. Returns the stored record.
 
-    `years` is a request, not a promise — Yahoo intraday will hand back sixty
-    days whatever is asked for. What actually arrived is on the record.
+    `years` is a request, not a promise. Yahoo caps intraday history per
+    interval and the request is clamped to what it will serve — sixty days for
+    5m and 15m — so asking for two years of gold returns two months rather than
+    failing. What actually arrived is on the record.
     """
     spec = interval_spec(interval)
     where = route(symbol)

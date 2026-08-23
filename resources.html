@@ -17,128 +17,59 @@
       <header class="res-head">
         <h1>Resources</h1>
         <p class="res-sub">
-          The testing lab. Replay your strategies over years of real candles to find out which
-          ones make money <em>before</em> risking any — the paper account produces a few trades a
-          week, which is far too slow to conclude anything.
+          The testing lab. Pick a chart and a timeframe, press Start, and every strategy in
+          Strategy mode is replayed over it — one row each, with how many trades it took and how
+          many of them won. The paper account produces a few trades a week, far too slow to
+          conclude anything from; this produces thousands in about a minute.
         </p>
         <div id="brain-status" class="res-status">checking…</div>
         <div id="store-status" class="res-status quiet"></div>
       </header>
 
-      <!-- ─────────────  the answer, first  ───────────── -->
+      <!-- ─────────────  the chart  ─────────────
+           One selection drives the whole page. Everything below it is about
+           this chart at this timeframe and nothing else. -->
       <section class="res-section res-hero">
         <div class="res-section-head">
-          <h2>Do your strategies work?</h2>
-          <span class="res-count" id="score-count"></span>
+          <h2>Which chart?</h2>
+          <span class="res-count" id="chart-state"></span>
         </div>
 
-        <!-- Start replays every strategy in Strategy mode over every series
-             you have downloaded. Stop is cooperative: it finishes the strategy
-             it is on and keeps everything already saved. -->
+        <div class="res-picker">
+          <div class="res-charts" id="charts" role="radiogroup" aria-label="Chart"></div>
+          <div class="res-frames" id="frames" role="radiogroup" aria-label="Timeframe"></div>
+        </div>
+
+        <p class="res-note" id="chart-note"></p>
+
         <div class="res-run">
           <button type="button" id="check-start" class="res-go">Start</button>
           <button type="button" id="check-stop" class="res-halt" disabled>Stop</button>
-          <label class="res-scope">
-            over
-            <select id="check-scope" aria-label="Which candles to check the strategies on">
-              <option value="">every series downloaded</option>
-            </select>
-          </label>
+          <button type="button" id="download-btn" class="res-second">Download candles</button>
           <span class="res-run-state" id="check-state"></span>
         </div>
+      </section>
 
-        <div id="scoreboard" class="res-score">reading the record…</div>
+      <!-- ─────────────  the answer  ───────────── -->
+      <section class="res-section">
+        <div class="res-section-head">
+          <h2 id="board-title">Your strategies on this chart</h2>
+          <span class="res-count" id="score-count"></span>
+        </div>
+        <div id="scoreboard" class="res-score">pick a chart above.</div>
         <p class="res-note" id="score-note"></p>
       </section>
 
-      <!-- ─────────────  step 1  ───────────── -->
-      <section class="res-section">
+      <!-- Only rendered when a strategy document has no executable twin. -->
+      <section class="res-section" id="coverage-section" hidden>
         <div class="res-section-head">
-          <h2><span class="res-step">1</span> Get the data</h2>
-          <span class="res-count" id="library-count"></span>
-        </div>
-        <p class="res-note">
-          A backtest can only replay candles you have already downloaded. Pick a symbol and a
-          timeframe here, and it becomes available in step 2.
-          <b>Crypto</b> comes from Binance and is complete — every bar back to listing.
-          <b>Everything else</b> comes from Yahoo, where daily history goes back decades but
-          intraday stops at roughly 60 days no matter what you ask for.
-        </p>
-
-        <form class="res-form" id="data-form">
-          <input id="data-symbol" list="symbol-options" placeholder="BTCUSD" autocomplete="off" required />
-          <select id="data-interval" aria-label="Timeframe to download">
-            <option value="5">5m</option>
-            <option value="15" selected>15m</option>
-            <option value="30">30m</option>
-            <option value="60">1h</option>
-            <option value="240">4h</option>
-            <option value="D">1D</option>
-          </select>
-          <select id="data-years" aria-label="How much history">
-            <option value="1">1 year</option>
-            <option value="2" selected>2 years</option>
-            <option value="3">3 years</option>
-            <option value="5">5 years</option>
-          </select>
-          <button type="submit">Download</button>
-        </form>
-
-        <datalist id="symbol-options">
-          <option value="BTCUSD"></option>
-          <option value="ETHUSD"></option>
-          <option value="SOLUSD"></option>
-          <option value="XRPUSD"></option>
-          <option value="XAUUSD"></option>
-          <option value="XAGUSD"></option>
-          <option value="EURUSD"></option>
-          <option value="GBPUSD"></option>
-          <option value="USDJPY"></option>
-          <option value="AAPL"></option>
-          <option value="NVDA"></option>
-        </datalist>
-
-        <div id="library" class="res-rows"></div>
-      </section>
-
-      <!-- ─────────────  step 2  ───────────── -->
-      <section class="res-section">
-        <div class="res-section-head">
-          <h2><span class="res-step">2</span> Replay one strategy on its own</h2>
-          <span class="res-count" id="runs-count"></span>
-        </div>
-        <p class="res-note">
-          For one strategy at a time. <b>Start</b>, above, does all of them at once and is the
-          faster way — this is here for when you want a single replay and the rules it learned.
-          The series list holds <b>only what you downloaded in step 1</b>; if a timeframe is
-          missing, that is why. A signal on one bar fills at the next bar's open, stops win tied
-          bars, and both commission and slippage are charged. Every run learns in its own
-          sandbox; the model's live rule book is never written to from here.
-        </p>
-
-        <form class="res-form" id="run-form">
-          <select id="run-system" aria-label="Strategy to replay"></select>
-          <select id="run-series" aria-label="Candles to replay it over"></select>
-          <button type="submit">Replay</button>
-          <button type="button" id="compare-btn" title="Replay every system on the same candles and rank them">
-            Compare all
-          </button>
-        </form>
-
-        <div id="runs" class="res-rows"></div>
-      </section>
-
-      <!-- ─────────────  what has code, what does not  ───────────── -->
-      <section class="res-section">
-        <div class="res-section-head">
-          <h2>Strategy coverage</h2>
+          <h2>Not yet coded</h2>
           <span class="res-count" id="coverage-count"></span>
         </div>
         <p class="res-note">
           A strategy has to exist <b>twice</b> to be testable: as a document Qwen reads in
-          Strategy mode, and as code the engine can run 70,000 times. The two lists are the same
-          list — one system per document, same name — so anything showing here is a document
-          whose code has not been written yet.
+          Strategy mode, and as code the engine can run 70,000 times. These have the first and
+          not the second, so they cannot be replayed.
         </p>
         <div id="coverage" class="res-rows"></div>
       </section>

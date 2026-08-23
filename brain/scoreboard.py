@@ -1,15 +1,18 @@
 """
-How many systems work, and how many do not.
+How your strategies did on one chart, at one timeframe.
 
-Resources mode could already show one backtest at a time, which answers "how
-did this system do" and never answers the question actually worth asking:
-*of everything I have written, what survives?* That question needs every run
-compared on one ladder, and the ladder has to be the same one the rest of the
-brain uses or the page and the CLI will quietly disagree about the same
-numbers.
+That scope is the whole design and it is deliberate. A verdict is only ever
+about the market it was measured on: "turtle soup loses" is not a fact, and
+"turtle soup lost 1,403 trades on BTCUSD 15m over two years" is. Averaging
+several charts together produces a number describing no chart anybody trades,
+and picking the best of them lets a four-trade fluke on one series speak for a
+method that failed over thousands of bars elsewhere.
 
-So nothing is invented here. The four verdicts below are `stats.describe_edge`
-turned into buckets, in its order and at its thresholds:
+So the board answers one question at a time. Pick BTCUSD 15m, or XAUUSD 5m, and
+every row is that chart. Change the chart and the whole board changes with it.
+
+The four verdicts are `stats.describe_edge` turned into buckets, in its order
+and at its thresholds — nothing is invented here:
 
     describe_edge                                  bucket
     ------------------------------------------     ----------
@@ -19,32 +22,10 @@ turned into buckets, in its order and at its thresholds:
     "not yet distinguishable from luck." (t < 2)   promising
     "Holding up so far."                (t >= 2)   working
 
-The asymmetry between `losing` and `working` is deliberate and is inherited,
-not chosen: a system is called losing on the sign of its expectancy alone,
-while calling one *working* additionally demands t >= 2. Being wrong about a
-loser costs a strategy you could have rewritten. Being wrong about a winner
-costs the account.
-
-A system with several runs is judged on **all of them at once** — the trades
-pooled, the verdict taken on the total. That is a correction. This module used
-to judge a system on its best run, with a note warning that ranking a small
-sample above a large one "would let any system launder a real failure behind a
-fluke on some other timeframe". The ranking did exactly that: it put `promising`
-above `losing`, so a method that lost 8,255 trades across two 15-minute series
-was reported as promising on the strength of 29 trades of daily gold.
-
-The pooled figures are exact, not averaged — see `stats.pool`. Total R over
-total trades is the expectancy; the variance adds each run's own spread to the
-spread between them. Two figures cannot be pooled because they depend on the
-order the trades arrived in, and there is no order that interleaves gold with
-BTC: `max_drawdown_r` and `longest_loss_streak` are reported as the worst any
-single run produced, which is a real number about a real market.
-
-What the old rule was protecting is kept, and kept where it belongs: a method
-written for daily gold should not be buried by a hostile 15-minute series. Every
-run is returned under `runs_detail` and the page shows them side by side, so
-"loses overall, works on XAUUSD 1D" is visible on the row rather than being the
-headline the row leads with.
+The asymmetry between `losing` and `working` is inherited, not chosen: a
+strategy is called losing on the sign of its expectancy alone, while calling one
+*working* additionally demands t >= 2. Being wrong about a loser costs a
+strategy you could have rewritten. Being wrong about a winner costs the account.
 
 Won and lost are reported as counts, not only as a rate. "38.9% won" and
 "1,169 won, 1,836 lost" are the same fact, and the second is the one that tells
@@ -53,31 +34,7 @@ you whether the first is worth reading.
 
 from __future__ import annotations
 
-from . import backtest, strategies, systems
-from .stats import pool
-
-
-def _run_row(run: dict) -> dict:
-    """One replay, flattened to the numbers the page prints."""
-    record = run.get('record') or {}
-    return {
-        'id': run.get('id', ''),
-        'symbol': run.get('symbol', ''),
-        'timeframe': run.get('timeframe', ''),
-        'bars': run.get('bars') or 0,
-        'from': run.get('from', ''),
-        'to': run.get('to', ''),
-        'trades': record.get('n') or 0,
-        'wins': record.get('wins') or 0,
-        'losses': record.get('losses') or 0,
-        'win_rate': record.get('win_rate'),
-        'expectancy': record.get('expectancy'),
-        'total_r': record.get('total_r'),
-        'profit_factor': record.get('profit_factor'),
-        't_stat': record.get('t_stat'),
-        'max_drawdown_r': record.get('max_drawdown_r'),
-        'verdict': classify(record),
-    }
+from . import backtest, candles, strategies, systems
 
 
 #: Fewer closed trades than this and no verdict is offered. Matches the
@@ -88,8 +45,8 @@ MIN_TRADES_TO_JUDGE = 20
 #: than promising. Also `stats.describe_edge`.
 MIN_T_STAT = 2.0
 
-#: Presentation order, which is a different question — it puts the actionable
-#: failures at the top rather than burying them under the winners.
+#: Presentation order — the actionable failures at the top rather than buried
+#: under the winners.
 ORDER = ['losing', 'unproven', 'untested', 'promising', 'working']
 
 LABELS = {
@@ -97,7 +54,7 @@ LABELS = {
     'promising': 'Promising',
     'losing': 'Losing',
     'unproven': 'Too few trades',
-    'untested': 'Never replayed',
+    'untested': 'No trades',
 }
 
 BLURBS = {
@@ -105,7 +62,7 @@ BLURBS = {
     'promising': 'Makes money so far, but not yet distinguishable from luck. Needs more trades.',
     'losing': 'Negative expectancy on a real sample. More of the same loses more.',
     'unproven': f'Under {MIN_TRADES_TO_JUDGE} trades. A description of what happened, not a prediction.',
-    'untested': 'Has code but has never been replayed, or produced no trades.',
+    'untested': 'Nothing to judge on this chart — either not replayed yet, or it stood aside on every bar.',
 }
 
 
@@ -128,7 +85,7 @@ def classify(record: dict | None) -> str:
     expectancy = record.get('expectancy')
     if expectancy is None:
         return 'unproven'
-    # Sign first, before any significance test — a system that loses on every
+    # Sign first, before any significance test — a strategy that loses on every
     # trade has no standard error and therefore no t-statistic, and "no
     # t-statistic" must never read as "no verdict".
     if expectancy <= 0:
@@ -140,49 +97,39 @@ def classify(record: dict | None) -> str:
     return 'working'
 
 
-def _largest(runs: list[dict]) -> dict | None:
+def build(symbol: str, interval: str) -> dict:
     """
-    The run with the most trades — the one the detail panel opens on.
+    Every strategy, replayed on this one series, worst first.
 
-    Not a verdict any more; the verdict comes from all the runs pooled. This
-    only decides which single replay is worth linking to, and the biggest
-    sample is the most informative one to read.
+    Always one row per strategy document, whether or not it has been replayed
+    yet. A strategy dropping off the list because it has no result would turn
+    the board into a list of *runs*, and the question being asked is about the
+    strategies.
     """
-    if not runs:
-        return None
-    return max(runs, key=lambda run: (run.get('record') or {}).get('n') or 0)
+    bare = candles.normalise(symbol)
+    label = candles.interval_spec(interval)['label']
 
-
-def build() -> dict:
-    """
-    Every coded system, bucketed, plus what has no code at all.
-
-    The `documented` half is the honest denominator. Counting only what was
-    coded would report "13 systems, 0 working" and hide that two thirds of the
-    written strategies were never in the running.
-    """
-    all_runs = backtest.library()
-
-    by_system: dict[str, list[dict]] = {}
-    for run in all_runs:
-        # A `compare` run is an aggregate of other runs, not a system.
+    # The runs for this series and no other. A run is keyed by system, symbol
+    # and timeframe, so there is at most one per strategy here.
+    mine: dict[str, dict] = {}
+    for run in backtest.library():
         if run.get('combined_from'):
+            continue
+        if run.get('symbol') != bare or run.get('timeframe') != label:
             continue
         name = run.get('system')
         if name:
-            by_system.setdefault(name, []).append(run)
+            mine[name] = run
 
-    # The documents, so a row can carry the title Strategy mode shows and the
+    # The documents, so a row carries the title Strategy mode shows and the
     # source it came from. Joined by name, which is one to one by construction —
     # see the note at the top of systems.py.
     documents = {doc.name: doc for doc in strategies.load_strategies()}
 
     rows = []
     for name, system in systems.SYSTEMS.items():
-        runs = by_system.get(name, [])
-        biggest = _largest(runs)
-        # Everything this strategy has ever been replayed on, added together.
-        record = pool([run.get('record') or {} for run in runs]).to_dict()
+        run = mine.get(name)
+        record = (run or {}).get('record') or {}
         verdict = classify(record)
         document = documents.get(name)
 
@@ -198,24 +145,23 @@ def build() -> dict:
                 'timeframes': list(getattr(document, 'timeframes', None) or []),
                 'verdict': verdict,
                 'label': LABELS[verdict],
-                'runs': len(runs),
-                'best_run': (biggest or {}).get('id', ''),
-                'symbol': (biggest or {}).get('symbol', ''),
-                'timeframe': (biggest or {}).get('timeframe', ''),
+                'replayed': run is not None,
+                'run': (run or {}).get('id', ''),
+                'ran_at': (run or {}).get('ran_at', ''),
+                'bars': (run or {}).get('bars') or 0,
+                'learned': bool((run or {}).get('learned')),
                 'trades': record.get('n') or 0,
                 'wins': record.get('wins') or 0,
                 'losses': record.get('losses') or 0,
+                'win_rate': record.get('win_rate'),
                 'expectancy': record.get('expectancy'),
                 'total_r': record.get('total_r'),
-                'win_rate': record.get('win_rate'),
                 'profit_factor': record.get('profit_factor'),
                 't_stat': record.get('t_stat'),
                 'max_drawdown_r': record.get('max_drawdown_r'),
-                # Every market this strategy has been replayed on, biggest
-                # sample first — so "it loses" can be checked against "on what".
-                'runs_detail': sorted(
-                    (_run_row(run) for run in runs), key=lambda row: -(row['trades'] or 0)
-                ),
+                'avg_win': record.get('avg_win'),
+                'avg_loss': record.get('avg_loss'),
+                'longest_loss_streak': record.get('longest_loss_streak') or 0,
             }
         )
 
@@ -227,33 +173,22 @@ def build() -> dict:
     for row in rows:
         counts[row['verdict']] += 1
 
-    # Every distinct series anything has been replayed over. The page uses it to
-    # say which markets the verdicts rest on, because "12 losing" means
-    # something quite different when all twelve are the same symbol.
-    series = set()
-    for run in all_runs:
-        # Merged `compare` runs report a timeframe of "mixed", which is not a
-        # market anybody replayed anything on.
-        if run.get('symbol') and not run.get('combined_from'):
-            series.add((run['symbol'], run.get('timeframe', '')))
-
     return {
+        'symbol': bare,
+        'interval': str(interval),
+        'timeframe': label,
         'counts': counts,
         'labels': LABELS,
         'blurbs': BLURBS,
         'order': ORDER,
-        'systems': rows,
+        'strategies': rows,
         'coded': len(rows),
         'documented': _document_gap(),
-        'tested_on': [
-            {'symbol': symbol, 'timeframe': timeframe}
-            for symbol, timeframe in sorted(series)
-        ],
         'totals': {
+            'replayed': sum(1 for row in rows if row['replayed']),
             'trades': sum(row['trades'] for row in rows),
             'wins': sum(row['wins'] for row in rows),
             'losses': sum(row['losses'] for row in rows),
-            'replayed': sum(1 for row in rows if row['runs']),
         },
         'thresholds': {'min_trades': MIN_TRADES_TO_JUDGE, 'min_t_stat': MIN_T_STAT},
     }
