@@ -1564,8 +1564,13 @@ def _smc_continuation(ind: Indicators, i: int) -> Signal | None:
         if not any(patterns.structure_shift(ind, j) == bos for j in range(choch + 1, i + 1)):
             continue
 
-        # 3. An inefficiency left behind by that move.
-        if not patterns.open_gaps(ind, i, lookback=i - choch + 3, kind=kind):
+        # 3. An inefficiency left behind by *that* move — so the gap has to
+        # have formed after the change of character, not merely be nearby.
+        #
+        # A fixed lookback rather than one measured from `choch`: a window whose
+        # width changes every bar shares no cached answer with the bar before
+        # it, and this gate is asked on every bar of a 70,000-bar replay.
+        if not any(gap.index > choch for gap in patterns.open_gaps(ind, i, lookback=40, kind=kind)):
             continue
 
         # 4. The pool near the zone, taken before the zone is entered.
