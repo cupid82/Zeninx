@@ -1,0 +1,24 @@
+# Line endings are normalised to LF in the repository and restored to the
+# platform's on checkout. This project is developed on Windows with
+# core.autocrlf=true, so without this file that conversion is decided per clone
+# rather than per repository — the same checkout is CRLF on one machine and LF
+# on another, and every file looks modified the first time someone opens it.
+* text=auto eol=lf
+
+# …and never for these. Git's binary heuristic reads the first 8000 bytes for a
+# NUL and is right nearly always, which is not the same as always: a file it
+# guesses wrong about is silently corrupted on checkout, and a corrupted PDF or
+# font gives no clue that line endings were what did it.
+*.pdf   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.icns  binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.zip   binary
+*.exe   binary
+*.dll   binary
