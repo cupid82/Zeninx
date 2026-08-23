@@ -67,6 +67,68 @@ from .stats import describe_edge, summarise
 COMMISSION_BPS = 5.0
 SLIPPAGE_BPS = 2.0
 
+#: …but a basis point is not the same trade in every market, and charging one
+#: number everywhere is not conservatism, it is a wrong answer.
+#:
+#: Costs are a fraction of *price*. Stops are a fraction of *volatility*. When
+#: those two are the same order of magnitude the cost model decides the result
+#: before the strategy does, and on the charts this app offers they are not
+#: remotely comparable:
+#:
+#:     5-minute candles     ATR / price     smallest allowed stop (0.5 ATR)
+#:     ----------------     -----------     -------------------------------
+#:     BTCUSD                    12.5 bp                  6.2 bp
+#:     ETHUSD                    18.0 bp                  9.0 bp
+#:     XAUUSD                    10.8 bp                  5.4 bp
+#:     EURUSD                     1.6 bp                  0.8 bp
+#:     GBPUSD                     1.7 bp                  0.9 bp
+#:
+#: Both figures below are charged per leg, so 5bp commission is 10bp on a round
+#: trip. Charged against a 0.8bp stop, that is fifteen times the entire risk of
+#: the trade — every EURUSD position would open fifteen R underwater, and a
+#: replay of it measures the fee schedule rather than the method. That is what
+#: produced a 3.5% win rate on the forex charts, and it was not the strategies.
+#:
+#: EVERY NUMBER HERE IS OURS, and each is a retail estimate rather than a
+#: measurement:
+#:
+#:   crypto  Binance spot taker is 10bp per side, 7.5 with the fee token. 5 is
+#:           the optimistic end and is what this repo has always charged, so the
+#:           findings already written down stay comparable.
+#:   forex   An ECN account pays about $3.50 per $100,000 per side, which is
+#:           0.35bp. EURUSD trades at a fifth of a pip in normal hours; on a
+#:           1.16 handle a pip is 0.86bp, so half the spread is roughly 0.1-0.2.
+#:   metal   Spot gold quotes 20-50 cents wide on a 4,400 handle — 0.5 to 1.1bp
+#:           — with commission usually inside the spread rather than beside it.
+#:
+#: Change one and every verdict on that market changes with it. A study whose
+#: conclusion flips on a tenth of a basis point was never about the strategy.
+MARKET_COSTS = {
+    'crypto': {'commission_bps': 5.0, 'slippage_bps': 2.0},
+    'forex': {'commission_bps': 0.35, 'slippage_bps': 0.2},
+    'metal': {'commission_bps': 0.5, 'slippage_bps': 0.5},
+}
+
+
+def market_of(symbol: str) -> str:
+    """
+    Which cost class a symbol trades in: 'crypto', 'forex' or 'metal'.
+
+    Read off `candles.route`, which already decides this to pick a data source —
+    so a symbol cannot be crypto for downloading and forex for costing.
+    """
+    where = candles_mod.route(symbol)
+    if where['source'] == 'binance':
+        return 'crypto'
+    if where['symbol'][:3] in candles_mod.METAL_FUTURES:
+        return 'metal'
+    return 'forex'
+
+
+def costs_for(symbol: str) -> dict:
+    """The commission and slippage this symbol is charged, in bps per leg."""
+    return dict(MARKET_COSTS[market_of(symbol)])
+
 #: Fraction of the balance risked per trade. Matches the live account default.
 RISK_PCT = 0.01
 STARTING_BALANCE = 2000.0
@@ -95,8 +157,8 @@ def run(
     symbol: str,
     interval: str = '15',
     *,
-    commission_bps: float = COMMISSION_BPS,
-    slippage_bps: float = SLIPPAGE_BPS,
+    commission_bps: float | None = None,
+    slippage_bps: float | None = None,
     risk_pct: float = RISK_PCT,
     starting_balance: float = STARTING_BALANCE,
     limit: int | None = None,
@@ -129,12 +191,7 @@ def run(
     ind = Indicators(rows)
     label = record.get('label') or candles_mod.interval_spec(interval)['label']
     bare = record.get('symbol') or candles_mod.normalise(symbol)
-
-    costs = {
-        'commission_bps': commission_bps,
-        'slippage_bps': slippage_bps,
-        'risk_pct': risk_pct,
-    }
+    costs = _costs(bare, commission_bps, slippage_bps, risk_pct)
 
     desk = _desk(starting_balance)
     # The last bar can never be an entry bar — there is no i+1 to fill on.
@@ -149,8 +206,8 @@ def run_many(
     symbol: str,
     interval: str = '15',
     *,
-    commission_bps: float = COMMISSION_BPS,
-    slippage_bps: float = SLIPPAGE_BPS,
+    commission_bps: float | None = None,
+    slippage_bps: float | None = None,
     risk_pct: float = RISK_PCT,
     starting_balance: float = STARTING_BALANCE,
     limit: int | None = None,
@@ -195,11 +252,7 @@ def run_many(
 
     label = record.get('label') or candles_mod.interval_spec(interval)['label']
     bare = record.get('symbol') or candles_mod.normalise(symbol)
-    costs = {
-        'commission_bps': commission_bps,
-        'slippage_bps': slippage_bps,
-        'risk_pct': risk_pct,
-    }
+    costs = _costs(bare, commission_bps, slippage_bps, risk_pct)
 
     playing, skipped = [], []
     for name in system_names:
@@ -243,6 +296,24 @@ def run_many(
         ],
         skipped,
     )
+
+
+def _costs(symbol: str, commission_bps, slippage_bps, risk_pct: float) -> dict:
+    """
+    What this replay charges. Explicit arguments win; otherwise the market's own.
+
+    Passing a number means "measure it at this cost" and is how the README's
+    zero-cost comparison was produced. Passing nothing means "charge what this
+    instrument actually costs", which is the only default that gives the same
+    answer on gold as it does on Bitcoin.
+    """
+    default = costs_for(symbol)
+    return {
+        'market': market_of(symbol),
+        'commission_bps': default['commission_bps'] if commission_bps is None else commission_bps,
+        'slippage_bps': default['slippage_bps'] if slippage_bps is None else slippage_bps,
+        'risk_pct': risk_pct,
+    }
 
 
 def _desk(starting_balance: float) -> dict:

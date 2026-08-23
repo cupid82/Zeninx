@@ -177,6 +177,10 @@ def build(symbol: str, interval: str) -> dict:
         'symbol': bare,
         'interval': str(interval),
         'timeframe': label,
+        # What this instrument is charged, so the page can say it rather than
+        # leaving the reader to assume every market pays the same.
+        'market': backtest.market_of(bare),
+        'costs': backtest.costs_for(bare),
         'counts': counts,
         'labels': LABELS,
         'blurbs': BLURBS,

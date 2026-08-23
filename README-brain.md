@@ -166,7 +166,16 @@ it is the whole result:
 
 The arithmetic is unremarkable once you look: risking 1% with a ~1.5 ATR stop on a series whose
 ATR is ~0.3% of price puts the position at roughly 2× the balance, so 7bp round-trip is ~0.2R
-before the idea has done anything. This is the note the vault's own material keeps making — four
+before the idea has done anything.
+
+**Costs are charged per market, and that is not a detail.** A basis point is a fraction of
+*price*; a stop is a fraction of *volatility*, and the two are not comparable across
+instruments. On 5-minute candles BTCUSD has an ATR of 12.5bp of price and EURUSD has 1.6bp — so
+the crypto schedule charged on forex costs about eight times what it costs on crypto, measured
+against the risk of the trade it is charged on. Doing that produced a 3.5% win rate on EURUSD
+and GBPUSD, which was the fee schedule talking and not the strategies. `backtest.MARKET_COSTS`
+now holds one entry per class — crypto, forex, metal — each a retail estimate, each documented
+as ours, and each argued with rather than discovered later. This is the note the vault's own material keeps making — four
 of seven videos flag that ignoring costs flips profitable systems negative — arriving on
 schedule.
 

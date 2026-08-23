@@ -1479,6 +1479,51 @@ class TestBacktestEngine(TempRoot):
         stamps = [t.closed_at for t in combined]
         self.assertEqual(stamps, sorted(stamps))
 
+    def test_costs_are_charged_per_market_not_per_number(self):
+        """
+        A basis point is not the same trade in every market.
+
+        Costs are a fraction of price and stops are a fraction of volatility. On
+        5-minute EURUSD the smallest stop the engine permits is 0.8bp of price,
+        so charging it the crypto schedule — 5bp a leg — opens every position
+        fifteen R underwater and measures the fee, not the method. The guard is
+        that a forex round trip must cost less than the tightest stop it is
+        allowed to take.
+        """
+        for symbol, market in (('BTCUSD', 'crypto'), ('EURUSD', 'forex'),
+                               ('GBPUSD', 'forex'), ('XAUUSD', 'metal')):
+            self.assertEqual(backtest_mod.market_of(symbol), market, symbol)
+
+        # Both legs pay commission; entry and a stopped exit pay slippage.
+        round_trip = lambda c: 2 * c['commission_bps'] + 2 * c['slippage_bps']  # noqa: E731
+
+        crypto = round_trip(backtest_mod.costs_for('BTCUSD'))
+        forex = round_trip(backtest_mod.costs_for('EURUSD'))
+        metal = round_trip(backtest_mod.costs_for('XAUUSD'))
+
+        # 5-minute EURUSD moves about an eighth of what BTCUSD moves as a share
+        # of price — 1.6bp of ATR against 12.5 — so its costs have to be smaller
+        # by something like the same factor or the fee decides the study. The
+        # bar is deliberately loose: what it catches is a return to one number
+        # for every market, which is what made forex unmeasurable.
+        self.assertLess(forex * 5, crypto)
+        self.assertLess(metal, crypto)
+        self.assertGreater(forex, 0, 'free trading is not a market either')
+
+    def test_explicit_costs_beat_the_market_default(self):
+        """
+        The zero-cost comparison in README-brain depends on this: passing a
+        number means "measure it at this cost", and only passing nothing means
+        "charge what the instrument charges".
+        """
+        free = backtest_mod._costs('EURUSD', 0.0, 0.0, 0.01)
+        self.assertEqual(free['commission_bps'], 0.0)
+        self.assertEqual(free['slippage_bps'], 0.0)
+
+        default = backtest_mod._costs('EURUSD', None, None, 0.01)
+        self.assertEqual(default['commission_bps'], 0.35)
+        self.assertEqual(default['market'], 'forex')
+
     def test_a_backtest_never_writes_to_the_live_rule_book(self):
         """
         The isolation that keeps a system's evidence separate from the model's.

@@ -260,9 +260,18 @@ async function loadScoreboard() {
   }
 
   const { min_trades: minTrades, min_t_stat: minT } = board.thresholds;
+  const { commission_bps: fee, slippage_bps: slip } = board.costs || {};
+
   $('score-note').innerHTML =
     `Every row is <b>${esc(board.symbol)} ${esc(board.timeframe)}</b> and nothing else — a ` +
-    `verdict is only ever about the chart it was measured on. <b>Working</b> means positive ` +
+    `verdict is only ever about the chart it was measured on. ` +
+    (fee !== undefined
+      ? `Charged at <b>${esc(board.market)}</b> rates: ${fee}bp commission and ${slip}bp ` +
+        `slippage per leg. A basis point is not the same trade in every market — forex moves ` +
+        `about an eighth of what crypto moves as a share of price, so charging it crypto fees ` +
+        `would measure the fee rather than the method. `
+      : '') +
+    `<b>Working</b> means positive ` +
     `expectancy that clears t ≥ ${minT}, the only bucket worth real money. <b>Losing</b> is ` +
     `called on the sign of expectancy alone, deliberately: being wrong about a loser costs a ` +
     `rewrite, being wrong about a winner costs the account. Under ${minTrades} trades no ` +
