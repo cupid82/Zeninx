@@ -28,7 +28,8 @@ from . import brief as brief_mod
 from . import candles as candles_mod
 from . import dials as dials_mod
 from . import config, journal, mistakes as mistakes_mod, patterns, permutation, reflect
-from . import retrieval, rules as rules_mod, scoreboard, stats, strategies as strategies_mod
+from . import retrieval, rules as rules_mod, scoreboard, stats, store as store_mod
+from . import strategies as strategies_mod
 from . import systems as systems_mod
 from .indicators import Indicators
 from .jsonstore import StoreError, read_json, write_json
@@ -124,7 +125,16 @@ def trending_candles(n: int = 400, run: int = 20, seed: int = 7) -> list[dict]:
 
 
 class TempRoot(unittest.TestCase):
-    """Points the whole package at a scratch directory for the duration."""
+    """
+    Points the whole package at a scratch directory for the duration.
+
+    That includes the candle store. `store.URI` is read from the environment at
+    import, so on a machine with MONGODB_URI set every one of these tests would
+    otherwise reach a live Atlas cluster — writing synthetic TESTUSD series into
+    the user's real database, and failing anyway because the fixtures write
+    candles to disk. A test suite that needs the internet to pass is not a test
+    suite, so the store is forced to disk here and restored afterwards.
+    """
 
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
@@ -140,8 +150,14 @@ class TempRoot(unittest.TestCase):
         config.PATHS.ensure()
         self.root = root
 
+        self._saved_store = (store_mod.URI, store_mod._client, store_mod._failed)
+        store_mod.URI = ''
+        store_mod._client = None
+        store_mod._failed = ''
+
     def tearDown(self):
         config.PATHS = self._saved
+        store_mod.URI, store_mod._client, store_mod._failed = self._saved_store
         self._dir.cleanup()
 
     def write_account(self, trades: list[dict], balance: float = 2000.0) -> None:

@@ -461,6 +461,7 @@ def save(result: dict) -> Path:
     also do here.
     """
     path = runs_dir() / f'{result["id"]}.json'
+    meta = {k: v for k, v in result.items() if k != 'journal'}
 
     write_json(
         path,
@@ -479,10 +480,18 @@ def save(result: dict) -> Path:
             'archives': [],
             # Everything that is not a trade lives under `meta`, where the
             # journal reader will simply ignore it.
-            'meta': {k: v for k, v in result.items() if k != 'journal'},
+            'meta': meta,
         },
     )
+
+    # …and again on its own, because `library()` wants only this half.
+    write_json(meta_path(result['id']), meta)
     return path
+
+
+def meta_path(run_id: str) -> Path:
+    """Where one run's summary lives, apart from its trades."""
+    return runs_dir() / f'{run_id}.meta.json'
 
 
 def load_run(run_id: str) -> dict | None:
@@ -490,17 +499,38 @@ def load_run(run_id: str) -> dict | None:
 
 
 def library() -> list[dict]:
-    """Every run on disk, newest first, without the journals."""
+    """
+    Every run on disk, newest first, without the journals.
+
+    Read from the `.meta.json` sidecars rather than the runs themselves. A run
+    file carries its whole journal — a 5,000-trade replay is several megabytes —
+    and the board wants nine numbers out of each one. Parsing every journal to
+    reach them made a page load scale with how much backtesting had ever been
+    done, which is exactly backwards: the answer it needs is the small half.
+
+    A run saved before the sidecars existed still works; its summary is lifted
+    out of the full file once and written beside it, so it costs the old price
+    exactly once.
+    """
     folder = runs_dir()
     if not folder.exists():
         return []
 
     out = []
     for path in folder.glob('*.json'):
-        record = read_json(path, default=None)
-        if not record or record.get('kind') != 'backtest':
+        if path.name.endswith('.meta.json'):
             continue
-        meta = record.get('meta') or {}
+
+        sidecar = meta_path(path.stem)
+        meta = read_json(sidecar, default=None)
+
+        if meta is None:
+            record = read_json(path, default=None)
+            if not record or record.get('kind') != 'backtest':
+                continue
+            meta = record.get('meta') or {}
+            write_json(sidecar, meta)
+
         meta['learned'] = (folder / f'{meta.get("id", path.stem)}-brain' / 'rulebook.json').exists()
         out.append(meta)
 
