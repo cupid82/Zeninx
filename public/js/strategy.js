@@ -1,5 +1,5 @@
 /**
- * Strategy mode — the playbook, and Qwen reading it with you.
+ * Strategy mode — the playbook, and Google reading it with you.
  *
  * The list is names. That is deliberate: a strategy is not a summary you skim
  * from a sidebar, and a one-line gloss beside twenty names is how you end up
@@ -7,7 +7,7 @@
  * entry, stop, target, invalidation, the timeframes it applies to, and the
  * places its own source contradicts itself.
  *
- * Qwen sits under whichever document is open and is given that document and
+ * Google sits under whichever document is open and is given that document and
  * nothing else. Three messages per press, no transcript carried between
  * strategies — the same rule Dials mode follows, for the same reason: a
  * conversation that remembers the last strategy will happily answer about this
@@ -307,7 +307,7 @@ async function show(name) {
         .join('')}
 
       <section class="strat-ask">
-        <h3>Ask Qwen about this</h3>
+        <h3><span class="g-mark" aria-hidden="true"></span>Ask Google about this</h3>
         <p class="strat-ask-note">
           It is given this document and only this document. It is told the document wins over
           anything it thinks it already knows — which matters, because half these terms mean
@@ -345,7 +345,7 @@ async function show(name) {
   detailEl.scrollTop = 0;
 }
 
-/* ---------------- qwen ---------------- */
+/* ---------------- google ---------------- */
 
 const PRESETS = {
   teach:
@@ -386,7 +386,7 @@ const INSTRUCTIONS = {
     'explain how the method is supposed to work, and do not tell the user to place a trade.',
 };
 
-/** qwen3 reasons before answering; strip it, and report while it is at it. */
+/** Google reasons before answering; strip it, and report while it is at it. */
 function splitThinking(raw) {
   let text = raw.replace(/<think>[\s\S]*?<\/think>/g, '');
   const at = text.indexOf('<think>');
@@ -416,7 +416,7 @@ async function ask(question) {
     '<div class="strat-answer-body"><span class="thinking">thinking…</span></div>';
 
   const body = answer.querySelector('.strat-answer-body');
-  setStatus('asking qwen…', 'busy');
+  setStatus('asking Google…', 'busy');
 
   let raw = '';
   let reasoning = false;

@@ -44,12 +44,12 @@
 
         <div class="tb-group" id="tools">
           <button type="button" data-tool="draw" title="Show TradingView's drawing palette">✎ Draw</button>
-          <button type="button" data-tool="support" title="Mark a support level for Qwen">+ Support</button>
-          <button type="button" data-tool="resistance" title="Mark a resistance level for Qwen">+ Resistance</button>
-          <button type="button" data-tool="note" title="Write a note into Qwen's memory">+ Note</button>
+          <button type="button" data-tool="support" title="Mark a support level for Google">+ Support</button>
+          <button type="button" data-tool="resistance" title="Mark a resistance level for Google">+ Resistance</button>
+          <button type="button" data-tool="note" title="Write a note into Google's memory">+ Note</button>
         </div>
 
-        <div class="tb-group indicators" id="indicators" title="On the chart, and computed for Qwen"></div>
+        <div class="tb-group indicators" id="indicators" title="On the chart, and computed for Google"></div>
       </div>
 
       <div class="auto-body">
@@ -63,7 +63,8 @@
 
         <aside class="panel">
           <header class="panel-head">
-            <button type="button" id="autotrade" title="Wake Qwen and start the loop">Autotrade ▶</button>
+            <span class="g-mark" title="Google" aria-label="Google"></span>
+            <button type="button" id="autotrade" title="Wake Google and start the loop">Autotrade ▶</button>
             <!-- Measured from the START of a cycle, so "every 2m" with a 60s
                  sweep means a 60s wait, not 2 minutes of extra idling. -->
             <select id="every" title="How long to wait between cycles, timed from the start of one">
@@ -75,7 +76,7 @@
               <option value="900">every 15m</option>
               <option value="1800">every 30m</option>
             </select>
-            <label class="check" title="Let qwen3 reason before answering — sharper, but several minutes per run on a 4B model">
+            <label class="check" title="Let Google reason before answering — sharper, but several minutes per run on a 4B model">
               <input type="checkbox" id="think" /> think
             </label>
             <span id="auto-status" data-state="asleep">asleep</span>

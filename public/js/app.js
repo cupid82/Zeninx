@@ -1,5 +1,5 @@
 /**
- * TradingView chart bootstrap (left pane).
+ * TradingView chart bootstrap — the whole of the chart page.
  *
  * Uses the hosted Advanced Real-Time Chart widget (tv.js), which is the same
  * charting engine as the Charting Library but comes with TradingView's own
@@ -42,8 +42,8 @@ function symbolFromHash() {
 }
 
 /**
- * The symbol the chat pane should treat as "the chart". Kept on `window` so
- * chat.js can read it without the two files importing each other.
+ * The symbol the rest of the page should treat as "the chart". Kept on
+ * `window` so quote.js can read it without the two files importing each other.
  *
  * The widget is a cross-origin iframe, so the URL hash is the reliable source
  * of truth. Picking a symbol inside the widget's own search box does not update
@@ -122,28 +122,3 @@ window.addEventListener('hashchange', () => {
   window.dispatchEvent(new CustomEvent('symbolchange', { detail: activeSymbol }));
   renderChart();
 });
-
-/* ---- Draggable split between chart and chat ---- */
-
-(function initDivider() {
-  const divider = document.getElementById('divider');
-  const chartPane = document.getElementById('chart-pane');
-  let dragging = false;
-
-  divider.addEventListener('mousedown', (e) => {
-    dragging = true;
-    document.body.classList.add('dragging');
-    e.preventDefault();
-  });
-
-  window.addEventListener('mousemove', (e) => {
-    if (!dragging) return;
-    const pct = Math.min(85, Math.max(15, (e.clientX / window.innerWidth) * 100));
-    chartPane.style.flex = `0 0 ${pct}%`;
-  });
-
-  window.addEventListener('mouseup', () => {
-    dragging = false;
-    document.body.classList.remove('dragging');
-  });
-})();

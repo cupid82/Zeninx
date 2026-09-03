@@ -960,7 +960,7 @@ const server = http.createServer(async (req, res) => {
 session.configure(ollamaChat);
 
 server.listen(PORT, async () => {
-  console.log(`\n  Charts + Qwen   http://localhost:${PORT}`);
+  console.log(`\n  Charts + Google http://localhost:${PORT}`);
   console.log(`  Ollama proxy →  ${OLLAMA}`);
 
   const corpus = await knowledge.load();

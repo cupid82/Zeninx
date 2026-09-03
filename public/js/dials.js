@@ -25,7 +25,7 @@
  * network round trip in the middle of a question that is pure arithmetic.
  * Which dials are off is remembered between visits.
  *
- * FOURTH, there is no conversation here. Qwen is reached through one button and
+ * FOURTH, there is no conversation here. Google is reached through one button and
  * every press is a fresh three-message call: the standing instructions, the
  * reading taken a moment ago, and the question. Nothing is carried between
  * presses, so a summary can never quote a needle from a different symbol or
@@ -547,7 +547,7 @@ leavesEl.addEventListener('click', (e) => {
   switchesChanged();
 });
 
-/* ---------------- qwen ---------------- */
+/* ---------------- google ---------------- */
 
 /**
  * What the model may do here, beyond talking.
@@ -685,7 +685,7 @@ async function applyDrawing(request, signal) {
   }
 }
 
-/** qwen3 reasons before answering; strip it, and report while it is at it. */
+/** Google reasons before answering; strip it, and report while it is at it. */
 function splitThinking(raw) {
   let text = raw.replace(/<think>[\s\S]*?<\/think>/g, '');
   const open = text.indexOf('<think>');
@@ -708,7 +708,7 @@ function splitThinking(raw) {
  * reader chose to stop is not an error, and throwing it away would punish them
  * for pressing the button this page advertises.
  */
-async function askQwen(context, prompt, signal) {
+async function askGoogle(context, prompt, signal) {
   const body = document.createElement('div');
   body.className = 'summary-text';
   body.innerHTML = '<span class="thinking">thinking…</span>';
@@ -753,7 +753,7 @@ async function askQwen(context, prompt, signal) {
         if (chunk.error) throw new Error(chunk.error);
 
         raw += chunk.message?.content ?? '';
-        // qwen3 streams its reasoning in `thinking`, not in `content`, so the
+        // Google streams its reasoning in `thinking`, not in `content`, so the
         // answer stays empty for as long as it reasons. Counting only content
         // meant the progress line sat at "0 characters" for a minute, which
         // reads as a hung page rather than a working one.
@@ -805,15 +805,15 @@ function setRunning(is) {
   summarizeEl.textContent = is ? 'Stop' : 'Summarize';
   summarizeEl.title = is
     ? 'Stop reading and leave whatever has arrived on screen'
-    : 'Read the dials on the selected chart, then have Qwen summarise it';
+    : 'Read the dials on the selected chart, then have Google summarise it';
 }
 
 /**
- * Take a reading on the selected chart, draw it, then have Qwen describe it.
+ * Take a reading on the selected chart, draw it, then have Google describe it.
  *
  * The dials are drawn before the model is asked, and they are drawn whether or
  * not the model answers. What the strategies scored is a fact about the market;
- * what Qwen says about it is commentary, and the fact should not be hidden
+ * what Google says about it is commentary, and the fact should not be hidden
  * behind a 4B model taking thirty seconds — or behind Ollama being off.
  */
 async function summarize() {
@@ -911,7 +911,7 @@ async function summarize() {
   };
 
   try {
-    const request = await askQwen(
+    const request = await askGoogle(
       context,
       `Summarize ${state.symbol} on ${label}: what do the dials say, and what on the chart backs it up?`,
       controller.signal,
@@ -968,13 +968,14 @@ renderDeck();
 
 initSplit('dials-hsplit', el('tv_chart'));
 
-// Which model the proxy resolved. There is no room for a name in a toolbar
-// this narrow, so it goes on the status chip's tooltip — and a failure here
-// still gets said out loud, because it means the button will not work.
+// The proxy is asked for its model purely to find out whether it answers at
+// all: a failure here has to be said out loud, because it means the button
+// will not work. The toolbar is too narrow for a name, so the credit goes on
+// the status chip's tooltip.
 fetch('/api/model')
   .then((r) => r.json())
-  .then((d) => {
-    if (d.model) statusEl.title = `summaries come from ${d.model}`;
+  .then(() => {
+    statusEl.title = 'summaries come from Google';
   })
   .catch(() => setStatus('ollama offline', 'error'));
 

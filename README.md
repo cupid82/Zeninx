@@ -765,10 +765,10 @@ trades, an effect above 0.25R, and a permutation test at p ≤ 0.05.
 
 | File | Purpose |
 | --- | --- |
-| [index.html](public/index.html) | Two-pane shell |
-| [app.js](public/js/app.js) | Chart widget, watchlist, drag-to-resize divider, active symbol |
-| [chat.js](public/js/chat.js) | Streaming chat client, strips reasoning output, header quote |
-| [styles.css](public/styles.css) | Dark theme, split layout, mode pages, Auto mode |
+| [index.html](public/index.html) | Full-width chart, with the strip above it |
+| [app.js](public/js/app.js) | Chart widget, watchlist, active symbol |
+| [quote.js](public/js/quote.js) | Live quote for the charted symbol, in the strip |
+| [styles.css](public/styles.css) | Dark theme, chart page, mode pages, Auto mode |
 | [server.js](server.js) | Static server, Ollama proxy, live-quote injection, mode APIs |
 | [prices.js](server/prices.js) | Symbol routing and quote lookup |
 | [page.html](public/page.html) | Mode landing page |

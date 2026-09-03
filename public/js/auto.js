@@ -1,5 +1,5 @@
 /**
- * Auto mode — chart on the left, Qwen working on the right.
+ * Auto mode — chart on the left, Google working on the right.
  *
  * The toolbar is the single control surface for both: switching a symbol,
  * timeframe or indicator rebuilds the TradingView widget *and* changes what
@@ -163,7 +163,7 @@ function paintLegend(drawn) {
       ]
         .filter(Boolean)
         .join('')
-    : `<b>${sym}</b><span class="k-none">no trade on this symbol — lines appear the moment Qwen opens one</span>`;
+    : `<b>${sym}</b><span class="k-none">no trade on this symbol — lines appear the moment Google opens one</span>`;
 }
 
 /**
@@ -274,7 +274,7 @@ function paintWatching() {
     `<span class="on-label">trading</span> <b>${listed || 'nothing'}</b> on ${label}` +
     `<span class="up-next" id="up-next"></span>` +
     '<span class="on-hint" title="The chart is a cross-origin iframe. Switching symbol inside it — ' +
-    'its search box or its own watchlist — cannot be read back, so it does not change what Qwen ' +
+    'its search box or its own watchlist — cannot be read back, so it does not change what Google ' +
     'trades. Use these chips.">why?</span>';
 }
 
@@ -358,7 +358,7 @@ el('tools').addEventListener('click', async (e) => {
   const noun = tool === 'note' ? 'note' : tool;
   const answer = prompt(
     tool === 'note'
-      ? `Note for Qwen about ${state.symbol}:`
+      ? `Note for Google about ${state.symbol}:`
       : `${noun[0].toUpperCase()}${noun.slice(1)} level for ${state.symbol} — price, and why it matters:`,
   );
   if (!answer?.trim()) return;
@@ -374,7 +374,7 @@ el('tools').addEventListener('click', async (e) => {
 
 /**
  * The loop itself runs on the server — see session.js. This page only arms it,
- * retunes it, and polls for what came back. Qwen is unreachable until it is
+ * retunes it, and polls for what came back. Google is unreachable until it is
  * armed, so nothing here can wake the model by accident.
  */
 
@@ -436,7 +436,7 @@ function paintArmed(on) {
   armed = on;
   autotradeEl.classList.toggle('on', on);
   autotradeEl.textContent = on ? 'Autotrade ■' : 'Autotrade ▶';
-  autotradeEl.title = on ? 'Stop the loop and put Qwen back to sleep' : 'Wake Qwen and start the loop';
+  autotradeEl.title = on ? 'Stop the loop and put Google back to sleep' : 'Wake Google and start the loop';
   document.body.classList.toggle('armed', on);
   feedEl.classList.toggle('asleep', !on);
 }
@@ -460,7 +460,7 @@ autotradeEl.addEventListener('click', async () => {
 });
 
 // Retune a live session rather than restarting it, so switching symbol or
-// timeframe mid-loop keeps Qwen pointed at what is on screen. A spectator tab
+// timeframe mid-loop keeps Google pointed at what is on screen. A spectator tab
 // stays quiet — its toolbar drives its own chart and nothing else.
 async function pushConfig() {
   if (!armed || spectator) return;
@@ -965,7 +965,7 @@ async function loadDrawings() {
 
     el('draw-meta').textContent =
       `${mine.length}/${data.max} objects on ${state.symbol.split(':').pop()} — ` +
-      'Qwen draws in numbers; the chart above shows TradingView\'s own drawings, not these.';
+      'Google draws in numbers; the chart above shows TradingView\'s own drawings, not these.';
 
     el('draw-list').innerHTML = mine.length
       ? mine
@@ -991,7 +991,7 @@ async function loadDrawings() {
         </div>`;
           })
           .join('')
-      : '<p class="mem-empty">Qwen has not drawn anything on this symbol yet.</p>';
+      : '<p class="mem-empty">Google has not drawn anything on this symbol yet.</p>';
   } catch (err) {
     el('draw-list').innerHTML = `<p class="mem-empty">⚠ ${escapeHtml(err.message)}</p>`;
   }
@@ -1053,7 +1053,7 @@ buildToolbar();
 renderChart();
 
 feedEl.innerHTML =
-  '<p class="sleeping">Qwen is asleep. Nothing reaches the model, no trade is placed and ' +
+  '<p class="sleeping">Google is asleep. Nothing reaches the model, no trade is placed and ' +
   'nothing is written to memory until you press <b>Autotrade</b>.</p>';
 
 loadPaper();
