@@ -46,6 +46,9 @@ const KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
  */
 const MAX_REPLY_TOKENS = Number(process.env.QWEN_MAX_REPLY_TOKENS) || 2048;
 
+/** Default context window size passed to Ollama (caps VRAM/RAM allocation). */
+const DEFAULT_NUM_CTX = Number(process.env.QWEN_NUM_CTX) || 2048;
+
 /**
  * One model call at a time, in the order they arrived.
  *
@@ -91,6 +94,7 @@ async function resolveModel() {
 
   cachedModel =
     names.find((n) => n === PREFERRED_MODEL) ||
+    names.find((n) => n.startsWith(PREFERRED_MODEL)) ||
     names.find((n) => n.toLowerCase().includes('qwen')) ||
     names[0];
 
@@ -187,11 +191,15 @@ async function handleChat(req, res) {
         // one path a person actually waits on was the one path paying to
         // reload the model on every turn.
         keep_alive: KEEP_ALIVE,
-        options: { num_predict: MAX_REPLY_TOKENS },
+        options: {
+          num_predict: MAX_REPLY_TOKENS,
+          num_ctx: DEFAULT_NUM_CTX,
+        },
       }),
     });
 
     if (!upstream.ok) {
+      cachedModel = null;
       sendJson(res, 502, { error: `ollama returned ${upstream.status}` });
       return;
     }
@@ -232,11 +240,12 @@ async function ollamaChatDirect(
   messages,
   { think = true, format, temperature, num_ctx, num_predict } = {},
 ) {
+  const model = await resolveModel();
   const res = await fetch(`${OLLAMA}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: await resolveModel(),
+      model,
       messages,
       stream: false,
       think,
@@ -244,15 +253,22 @@ async function ollamaChatDirect(
       ...(format ? { format } : {}),
       options: {
         ...(Number.isFinite(temperature) ? { temperature } : {}),
-        ...(Number.isFinite(num_ctx) ? { num_ctx } : {}),
+        num_ctx: Number.isFinite(num_ctx) ? num_ctx : DEFAULT_NUM_CTX,
         ...(Number.isFinite(num_predict) ? { num_predict } : {}),
       },
     }),
   });
 
-  if (!res.ok) throw new Error(`ollama returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) {
+    cachedModel = null;
+    throw new Error(`ollama returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  }
 
   const body = await res.json();
+  if (body.error) {
+    cachedModel = null;
+    throw new Error(body.error);
+  }
   return { content: body?.message?.content ?? '', thinking: body?.message?.thinking ?? '' };
 }
 
